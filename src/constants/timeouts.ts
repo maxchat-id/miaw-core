@@ -49,8 +49,18 @@ export const TIMEOUTS = {
   /** Final message pause (50 milliseconds) */
   FINAL_MESSAGE_PAUSE: 50,
 
-  /** Fixed deadline for coalescing message-store checkpoints (1 second) */
+  /** Quiet time after the last message-store change before a checkpoint (1 second) */
   MESSAGE_STORE_CHECKPOINT: 1_000,
+
+  /**
+   * A message store that keeps changing is checkpointed once per interval:
+   * the shortest time between two checkpoints and the longest a change waits
+   * for one (10 seconds)
+   */
+  MESSAGE_STORE_CHECKPOINT_INTERVAL: 10_000,
+
+  /** How long older messages loaded on request stay in a chat that is over its limit (2 minutes) */
+  LOADED_HISTORY_HOLD: 120_000,
 
   /** Longest a message upsert waits for the previous one to keep arrival order (5 seconds) */
   MESSAGE_UPSERT_ORDER_WAIT: 5_000,

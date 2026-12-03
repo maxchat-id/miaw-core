@@ -73,6 +73,28 @@ export interface MiawClientOptions {
   syncFullHistory?: boolean;
 
   /**
+   * Newest messages kept per chat in the message store (default: 500).
+   * Older ones are dropped from memory and from `messages.json`; `0` keeps
+   * every message. Polls and messages just loaded with loadMoreMessages()
+   * stay a while longer.
+   */
+  maxMessagesPerChat?: number;
+
+  /**
+   * Messages kept in the message store across all chats of this instance
+   * (default: 10000). Over it the oldest go first, whatever chat they are in;
+   * the newest message of each chat always stays. `0` keeps every message.
+   */
+  maxStoredMessages?: number;
+
+  /**
+   * Keep media thumbnails in stored messages (default: false). A thumbnail
+   * makes a stored media message ten or more times larger and only shows up
+   * again as the preview of a quoted or forwarded message.
+   */
+  storeMessageThumbnails?: boolean;
+
+  /**
    * Browser identity tuple sent to WhatsApp: [os, browserName, version].
    * Default: Baileys' Browsers.macOS("Chrome").
    *
