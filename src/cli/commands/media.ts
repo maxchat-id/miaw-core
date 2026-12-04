@@ -29,15 +29,8 @@ export async function cmdMediaDownload(
 
   console.log(`📥 Fetching message ${args.messageId} from ${args.jid}...`);
 
-  // Get messages for the chat
-  const fetchResult = await client.getChatMessages(args.jid);
-  if (!fetchResult.success || !fetchResult.messages) {
-    console.log(`❌ Failed to fetch messages from ${args.jid}`);
-    return false;
-  }
-
-  // Find the specific message
-  const message = fetchResult.messages.find((m) => m.id === args.messageId);
+  // Find the message in the whole store, not only what is in memory
+  const message = client.getStoredMessage(args.messageId, args.jid);
   if (!message) {
     console.log(`❌ Message not found: ${args.messageId}`);
     console.log(`   Tip: Use 'get messages ${args.jid}' to see available messages`);

@@ -175,9 +175,35 @@ describe("SqliteMessageStore", () => {
     expect(store.newest(CHAT_A)?.id).toBe("m1");
     expect(store.put(message("m1"))).toBe("duplicate");
     expect(store.put(message("p1", { from: CHAT_B }))).toBe("upgraded");
-    // Only what this run stored is cached.
-    expect(store.list(CHAT_A)).toEqual([]);
+    // The cache is filled from the database on open, oldest first.
+    expect(store.list(CHAT_A).map((m) => m.id)).toEqual(["m0", "m1"]);
     expect(store.list(CHAT_B).map((m) => m.id)).toEqual(["p1"]);
+  });
+
+  it("fills the cache on open with the newest messages per chat and per instance", () => {
+    let store = open();
+    for (let index = 0; index < 5; index++) {
+      store.put(message(`a${index}`, { timestamp: 1000 + index }));
+      store.put(message(`b${index}`, { from: CHAT_B, timestamp: 2000 + index }));
+    }
+    store.close();
+
+    store = open({ cacheLimits: { maxMessagesPerChat: 3, maxStoredMessages: 4 } });
+    expect(store.list(CHAT_A).map((m) => m.id)).toEqual(["a4"]);
+    expect(store.list(CHAT_B).map((m) => m.id)).toEqual(["b2", "b3", "b4"]);
+    expect(store.stats()).toEqual({ chats: 2, messages: 10 });
+  });
+
+  it("pages from the database past what the cache holds", () => {
+    const store = open({ cacheLimits: { maxMessagesPerChat: 2, maxStoredMessages: 10000 } });
+    for (let index = 0; index < 10; index++) {
+      store.put(message(`m${index}`, { timestamp: 1000 + index }));
+    }
+
+    const first = store.page(CHAT_A, { limit: 6 });
+    expect(first.messages.map((m) => m.id)).toEqual(["m4", "m5", "m6", "m7", "m8", "m9"]);
+    const rest = store.page(CHAT_A, { limit: 6, before: first.nextCursor });
+    expect(rest).toEqual({ messages: ["m0", "m1", "m2", "m3"].map((id) => expect.objectContaining({ id })) });
   });
 
   it("dedups against the database once the cache has dropped a message", () => {
@@ -250,6 +276,20 @@ describe("SqliteMessageStore", () => {
 
       expect(store.put(bulky("m1"))).toBe("duplicate");
       expect(store.get(CHAT_A, "m1")?.id).toBe("m1");
+    });
+
+    it("pages pending messages after the stored ones", () => {
+      const store = open();
+      // Same second as the pending ones: only the stored order differs.
+      store.put(message("m1"));
+      fillDisk(store);
+      store.put(bulky("m2"));
+      store.put(bulky("m3"));
+
+      const first = store.page(CHAT_A, { limit: 2 });
+      expect(first.messages.map((m) => m.id)).toEqual(["m2", "m3"]);
+      expect(store.page(CHAT_A, { limit: 2, before: first.nextCursor }).messages.map((m) => m.id))
+        .toEqual(["m1"]);
     });
 
     it("upgrades a pending placeholder", () => {

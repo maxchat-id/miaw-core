@@ -13,6 +13,43 @@ const THUMBNAIL_SEARCH_DEPTH = 12;
 
 export type PutResult = "inserted" | "upgraded" | "duplicate";
 
+/** One page of a chat's messages: oldest first, `nextCursor` while older ones are left. */
+export interface MessagePage {
+  messages: MiawMessage[];
+  /** Pass as `before` for the page of older messages */
+  nextCursor?: string;
+}
+
+export interface PageOptions {
+  /** Messages per page */
+  limit: number;
+  /** A `nextCursor`: only messages older than it */
+  before?: string;
+}
+
+/** Where a message sits in its chat: by timestamp, then by when it was first stored. */
+export interface MessagePosition {
+  ts: number;
+  seq: number;
+}
+
+/** An opaque cursor for the messages older than `position`. */
+export function encodeCursor(position: MessagePosition): string {
+  return Buffer.from(`${position.ts}:${position.seq}`).toString("base64url");
+}
+
+/** @throws RangeError when `cursor` was not made by encodeCursor */
+export function decodeCursor(cursor: string): MessagePosition {
+  const match = /^(-?\d+):(\d+)$/.exec(Buffer.from(cursor, "base64url").toString());
+  if (!match) throw new RangeError(`Invalid message cursor: ${cursor}`);
+  return { ts: Number(match[1]), seq: Number(match[2]) };
+}
+
+/** Whether `a` comes before `b` in a chat. */
+export function isBefore(a: MessagePosition, b: MessagePosition): boolean {
+  return a.ts < b.ts || (a.ts === b.ts && a.seq < b.seq);
+}
+
 export interface StoredMessageMatch {
   chatJid: string;
   message: MiawMessage;
@@ -29,6 +66,12 @@ export interface MessageStore {
   update(chatJid: string, id: string, fn: (message: MiawMessage) => MiawMessage): boolean;
   /** The chat's messages that are not placeholders */
   list(chatJid: string): MiawMessage[];
+  /**
+   * The newest `limit` messages of a chat (older than `before` when given)
+   * that are not placeholders, from the whole store rather than the cache.
+   * @throws RangeError when `before` is not a cursor
+   */
+  page(chatJid: string, options: PageOptions): MessagePage;
   /** Keep a chat whose older history was just loaded from being trimmed */
   hold(chatJid: string): void;
   oldest(chatJid: string): MiawMessage | undefined;

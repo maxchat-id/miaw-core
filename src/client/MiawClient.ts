@@ -26,9 +26,12 @@ import {
   newestMessages,
   readMessageStoreFile,
   withoutThumbnails,
+  MessageStoreUnavailableError,
+  type MessageStore,
   type PutResult,
 } from "../utils/message-store.js";
 import { MemoryMessageStore, trimThreshold } from "../utils/memory-message-store.js";
+import { isSqliteSupported, SqliteMessageStore } from "../utils/sqlite-message-store.js";
 import {
   enableConsoleFilter,
   disableConsoleFilter,
@@ -92,6 +95,7 @@ import {
   FetchAllContactsResult,
   FetchAllGroupsResult,
   FetchAllLabelsResult,
+  FetchChatMessagesOptions,
   FetchChatMessagesResult,
   FetchAllChatsResult,
   ChatInfo,
@@ -228,6 +232,9 @@ class MessagePersistenceCancelledError extends Error {}
 export class MiawClient extends EventEmitter {
   private static readonly MESSAGE_CHECKPOINT_RETRY_DELAYS = [250, 1000] as const;
   private static readonly MESSAGE_SERIALIZATION_BATCH_SIZE = 50;
+  /** Messages per getChatMessages() page: the default and the most. */
+  private static readonly MESSAGE_PAGE_DEFAULT = 50;
+  private static readonly MESSAGE_PAGE_MAX = 500;
   private options: Required<Omit<MiawClientOptions, "proxy" | "agent" | "fetchAgent" | "usePairingCode" | "phoneNumber" | "browser">> & Pick<MiawClientOptions, "proxy" | "agent" | "fetchAgent" | "usePairingCode" | "phoneNumber" | "browser">;
   private socket: WASocket | null = null;
   private authHandler: AuthHandler;
@@ -258,7 +265,7 @@ export class MiawClient extends EventEmitter {
   // Custom stores for contacts, chats, messages (Baileys v7 removed makeInMemoryStore)
   private contactsStore: Map<string, ContactInfo> = new Map();
   private chatsStore: Map<string, ChatInfo> = new Map();
-  private messageStore: MemoryMessageStore;
+  private messageStore: MessageStore;
   private currentMessageRevision = 0;
   private persistedMessageRevision = 0;
   private inFlightMessageRevision = 0;
@@ -325,6 +332,7 @@ export class MiawClient extends EventEmitter {
         CACHE_CONFIG.MESSAGES_MAX_PER_INSTANCE
       ),
       storeMessageThumbnails: options.storeMessageThumbnails === true,
+      messageStore: options.messageStore === "sqlite" ? "sqlite" : "memory",
       proxy: options.proxy,
       agent: options.agent,
       fetchAgent: options.fetchAgent,
@@ -332,10 +340,16 @@ export class MiawClient extends EventEmitter {
       phoneNumber: options.phoneNumber,
       browser: options.browser,
     };
-    this.messageStore = new MemoryMessageStore(this.options);
+    // A configuration error: fail here rather than on every connect.
+    if (this.options.messageStore === "sqlite" && !isSqliteSupported()) {
+      throw new MessageStoreUnavailableError(
+        `messageStore "sqlite" needs Node.js >= 22.13 (running ${process.versions.node})`
+      );
+    }
 
     // Use the initialized logger
     this.logger = logger;
+    this.messageStore = this.createMessageStore();
 
     // Enable console filter to suppress libsignal logs when debug is off
     // libsignal logs directly to console.info/warn, bypassing our logger
@@ -348,6 +362,27 @@ export class MiawClient extends EventEmitter {
       this.options.sessionPath,
       this.options.instanceId
     );
+  }
+
+  /** A new, empty store of the configured kind; a sqlite one opens on connect. */
+  private createMessageStore(): MessageStore {
+    if (this.options.messageStore !== "sqlite") {
+      return new MemoryMessageStore(this.options);
+    }
+    return new SqliteMessageStore({
+      dir: path.join(this.options.sessionPath, this.options.instanceId),
+      cacheLimits: this.options,
+      onError: (error) => {
+        this.logger.error(`[message-store] ${error.code}: ${error.message}`);
+        // Reported from inside a store write: an unheard error must not throw there.
+        if (this.listenerCount("error") > 0) this.emit("error", error);
+      },
+    });
+  }
+
+  /** The store when it is the in-memory one, which is checkpointed to `messages.json`. */
+  private get memoryStore(): MemoryMessageStore | undefined {
+    return this.messageStore instanceof MemoryMessageStore ? this.messageStore : undefined;
   }
 
   /** A message-store limit option: a whole number, `0` for no limit. */
@@ -400,7 +435,11 @@ export class MiawClient extends EventEmitter {
       this.loadContactsFromFile();
       this.loadLidMappingsFromFile();  // Load LID mappings BEFORE chats for resolution
       this.loadChatsFromFile();
-      this.loadMessagesFromFile();
+      if (this.messageStore instanceof SqliteMessageStore) {
+        this.messageStore.open();
+      } else {
+        this.loadMessagesFromFile();
+      }
 
       // Load auth state
       const { state, saveCreds } = await this.authHandler.initialize();
@@ -476,6 +515,12 @@ export class MiawClient extends EventEmitter {
     } catch (error) {
       if (!isCurrentAttempt()) return;
       this.logger.error("Failed to connect:", error);
+      if (error instanceof MessageStoreUnavailableError) {
+        // Reconnecting cannot open the store: stay down until the cause is fixed.
+        this.updateConnectionState("disconnected");
+        this.emit("error", error);
+        return;
+      }
       this.emit("error", error as Error);
 
       if (this.options.autoReconnect) {
@@ -775,22 +820,24 @@ export class MiawClient extends EventEmitter {
       let answered = 0;
       let messagesLoaded = 0;
       const taggedRefs: { chatJid: string; id: string }[] = [];
-      for (const msg of messages) {
-        // An answer holds one chat, keyed by how the phone stores it (@lid or
-        // PN) whatever the anchor's remoteJid was; an @lid one would otherwise
-        // land in the @lid bucket instead of the chat asked about.
-        const chatJid = request && this.mayBelongToChat(msg?.key?.remoteJid, request.jid) ? request.jid : undefined;
-        const stored = this.addMessageToStore(msg, chatJid);
-        if (!stored) continue;
-        if (stored.changed) anyNew = true;
-        if (stored.changed && stored.hasUnresolvedTags && stored.id) {
-          taggedRefs.push({ chatJid: stored.chatJid, id: stored.id });
+      this.messageStore.transaction(() => {
+        for (const msg of messages) {
+          // An answer holds one chat, keyed by how the phone stores it (@lid or
+          // PN) whatever the anchor's remoteJid was; an @lid one would otherwise
+          // land in the @lid bucket instead of the chat asked about.
+          const chatJid = request && this.mayBelongToChat(msg?.key?.remoteJid, request.jid) ? request.jid : undefined;
+          const stored = this.addMessageToStore(msg, chatJid);
+          if (!stored) continue;
+          if (stored.changed) anyNew = true;
+          if (stored.changed && stored.hasUnresolvedTags && stored.id) {
+            taggedRefs.push({ chatJid: stored.chatJid, id: stored.id });
+          }
+          if (request && stored.chatJid === request.jid) {
+            answered++;
+            if (stored.publicChanged) messagesLoaded++;
+          }
         }
-        if (request && stored.chatJid === request.jid) {
-          answered++;
-          if (stored.publicChanged) messagesLoaded++;
-        }
-      }
+      });
 
       const finish = (): void => {
         if (anyNew) {
@@ -4189,7 +4236,12 @@ export class MiawClient extends EventEmitter {
     this.connectionAttemptGeneration++;
     this.messageIngestionGeneration++;
     this.cancelMessageCheckpointTimer();
-    this.messageStore.clear();
+    try {
+      this.messageStore.destroy();
+    } catch (error) {
+      this.logger.warn("Failed to delete the message store:", error);
+    }
+    this.messageStore = this.createMessageStore();
     this.messageCheckpointStartedAt = 0;
     this.currentMessageRevision = 0;
     this.persistedMessageRevision = 0;
@@ -4206,7 +4258,7 @@ export class MiawClient extends EventEmitter {
    * not later after the first change still waiting.
    */
   private saveMessagesToFile(): void {
-    if (this.persistedMessageRevision >= this.currentMessageRevision) {
+    if (!this.memoryStore || this.persistedMessageRevision >= this.currentMessageRevision) {
       return;
     }
 
@@ -4250,6 +4302,8 @@ export class MiawClient extends EventEmitter {
     targetRevision: number,
     mode: MessageCheckpointMode
   ): Promise<void> {
+    // Only the in-memory store is checkpointed to a file.
+    if (!this.memoryStore) return;
     const callerEpoch = this.persistenceEpoch;
     while (this.persistedMessageRevision < targetRevision) {
       let checkpoint = this.messageCheckpointPromise;
@@ -4311,7 +4365,7 @@ export class MiawClient extends EventEmitter {
 
   private captureMessagesStoreSnapshot(): MessageStoreSnapshot {
     const snapshot: MessageStoreSnapshot = {};
-    for (const [jid, messages] of this.messageStore.entries()) {
+    for (const [jid, messages] of this.memoryStore?.entries() ?? []) {
       snapshot[jid] = [...messages];
     }
     return snapshot;
@@ -4492,6 +4546,8 @@ export class MiawClient extends EventEmitter {
    * are to a running store: a file this client wrote itself loads as it is.
    */
   private loadMessagesFromFile(): void {
+    const store = this.memoryStore;
+    if (!store) return;
     try {
       const messagesPath = this.getMessagesFilePath();
       this.cleanupStaleMessageTempFiles(messagesPath);
@@ -4506,7 +4562,7 @@ export class MiawClient extends EventEmitter {
       const chatThreshold = trimThreshold(perChat);
       const keepPolls = CACHE_CONFIG.MESSAGES_MAX_OLD_POLLS_PER_CHAT;
       const keepThumbnails = this.options.storeMessageThumbnails;
-      const isHeld = (jid: string): boolean => this.messageStore.isHeld(jid);
+      const isHeld = (jid: string): boolean => store.isHeld(jid);
       const loadedStore = new Map<string, MiawMessage[]>();
       let chatJid = "";
       let bucket: MiawMessage[] = [];
@@ -4558,7 +4614,7 @@ export class MiawClient extends EventEmitter {
       });
       if (!isStore) return;
 
-      const totalMessages = this.messageStore.load(loadedStore);
+      const totalMessages = store.load(loadedStore);
       this.logger.info(`Loaded ${totalMessages} messages across ${loadedStore.size} chats from disk`);
 
       const dropped = readMessages - totalMessages;
@@ -4604,17 +4660,38 @@ export class MiawClient extends EventEmitter {
   }
 
   /**
-   * Get chat messages from the in-memory store
+   * Get chat messages from the message store
    * Note: Messages are populated via Baileys store history sync
+   *
+   * Without options: what the store keeps in memory for the chat, in stored
+   * order. With options: one page of the whole store, oldest first, and a
+   * `nextCursor` for the older messages while there are any.
    * @param jidOrPhone - Chat JID or phone number
+   * @param options - `limit` (clamped to 1..500, default 50) and `before`
    * @returns FetchChatMessagesResult with list of messages
    */
-  async getChatMessages(jidOrPhone: string): Promise<FetchChatMessagesResult> {
+  async getChatMessages(
+    jidOrPhone: string,
+    options?: FetchChatMessagesOptions
+  ): Promise<FetchChatMessagesResult> {
     try {
       const jid = MessageHandler.formatPhoneToJid(jidOrPhone);
+      if (!options) {
+        return {
+          success: true,
+          messages: this.messageStore.list(jid).map((message) => ({ ...message })),
+        };
+      }
+
+      const requested = Number.isFinite(options.limit)
+        ? Math.trunc(options.limit as number)
+        : MiawClient.MESSAGE_PAGE_DEFAULT;
+      const limit = Math.min(MiawClient.MESSAGE_PAGE_MAX, Math.max(1, requested));
+      const page = this.messageStore.page(jid, { limit, before: options.before });
       return {
         success: true,
-        messages: this.messageStore.list(jid).map((message) => ({ ...message })),
+        messages: page.messages.map((message) => ({ ...message })),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       };
     } catch (error) {
       this.logger.error("Failed to get chat messages:", error);
@@ -4623,6 +4700,25 @@ export class MiawClient extends EventEmitter {
         error: (error as Error).message,
       };
     }
+  }
+
+  /**
+   * A stored message by id, from the whole store (not only what is in memory).
+   * @param id - Message id
+   * @param chatJidOrPhone - Only a message of this chat, or of its @lid alias
+   * @returns A shallow copy, or undefined when it is not stored
+   */
+  getStoredMessage(id: string, chatJidOrPhone?: string): MiawMessage | undefined {
+    if (!id) return undefined;
+    const matches = this.messageStore.findMessages({ id });
+    let match: (typeof matches)[number] | undefined = matches[0];
+    if (chatJidOrPhone !== undefined) {
+      const jid = MessageHandler.formatPhoneToJid(chatJidOrPhone);
+      match =
+        matches.find((candidate) => candidate.chatJid === jid) ??
+        matches.find((candidate) => this.mayBelongToChat(candidate.chatJid, jid));
+    }
+    return match ? { ...match.message } : undefined;
   }
 
   /**

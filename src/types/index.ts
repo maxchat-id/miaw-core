@@ -95,6 +95,15 @@ export interface MiawClientOptions {
   storeMessageThumbnails?: boolean;
 
   /**
+   * Where messages are stored (default: "memory"). `"memory"` keeps them in
+   * memory, checkpointed to `messages.json`. `"sqlite"` keeps every message
+   * in `messages.db` in the session folder, with the limits above applying
+   * to its in-memory cache only; it needs Node.js >= 22.13, else the
+   * constructor throws `MessageStoreUnavailableError`.
+   */
+  messageStore?: "memory" | "sqlite";
+
+  /**
    * Browser identity tuple sent to WhatsApp: [os, browserName, version].
    * Default: Baileys' Browsers.macOS("Chrome").
    *
@@ -1351,11 +1360,20 @@ export interface FetchAllLabelsResult {
 /**
  * Result of fetching chat messages
  */
+export interface FetchChatMessagesOptions {
+  /** Messages to return, newest first, 1..500 (default: 50) */
+  limit?: number;
+  /** A `nextCursor` from an earlier call: only messages older than it */
+  before?: string;
+}
+
 export interface FetchChatMessagesResult {
   /** Whether the operation was successful */
   success: boolean;
   /** List of messages from the chat */
   messages?: MiawMessage[];
+  /** With options: pass as `before` for the older messages; absent on the last page */
+  nextCursor?: string;
   /** Error message if failed */
   error?: string;
 }

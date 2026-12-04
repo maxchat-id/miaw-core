@@ -7,11 +7,16 @@ import { CACHE_CONFIG } from "../constants/cache.js";
 import { TIMEOUTS } from "../constants/timeouts.js";
 import type { MiawMessage } from "../types/index.js";
 import {
+  decodeCursor,
   dropOldestMessages,
+  encodeCursor,
+  isBefore,
   isPlaceholderMessage,
   newestMessages,
   timestampOf,
+  type MessagePage,
   type MessageStore,
+  type PageOptions,
   type PutResult,
   type StoredMessageMatch,
 } from "./message-store.js";
@@ -50,6 +55,10 @@ export class MemoryMessageStore implements MessageStore {
   // are left untrimmed so the caller can read what it asked for.
   private trimHolds: Map<string, number> = new Map();
   private closed = false;
+  // When each message was first stored, for paging: kept by the message
+  // that replaces it, as the database keeps its row.
+  private seqs = new WeakMap<MiawMessage, number>();
+  private nextSeq = 0;
 
   constructor(private readonly limits: MemoryMessageStoreLimits) {}
 
@@ -72,17 +81,20 @@ export class MemoryMessageStore implements MessageStore {
         const existing = bucket[existingIndex];
         if (isPlaceholderMessage(existing) && !isPlaceholderMessage(message)) {
           bucket[existingIndex] = message;
+          this.seqs.set(message, this.seqOf(existing));
           return "upgraded";
         }
         return "duplicate";
       }
 
+      this.seqOf(message);
       const newIndex = bucket.length;
       bucket.push(message);
       if (message.id) {
         bucketIndex.set(message.id, newIndex);
       }
     } else {
+      this.seqOf(message);
       this.chats.set(chatJid, [message]);
       this.idIndex.set(chatJid, message.id ? new Map([[message.id, 0]]) : new Map());
     }
@@ -118,7 +130,9 @@ export class MemoryMessageStore implements MessageStore {
     const bucket = this.chats.get(chatJid);
     const index = this.indexOf(chatJid, id);
     if (!bucket || index === undefined) return false;
-    bucket[index] = fn(bucket[index]);
+    const previous = bucket[index];
+    bucket[index] = fn(previous);
+    this.seqs.set(bucket[index], this.seqOf(previous));
     return true;
   }
 
@@ -127,6 +141,18 @@ export class MemoryMessageStore implements MessageStore {
     return (this.chats.get(chatJid) ?? []).filter(
       (message) => !isPlaceholderMessage(message)
     );
+  }
+
+  page(chatJid: string, { limit, before }: PageOptions): MessagePage {
+    const cursor = before === undefined ? undefined : decodeCursor(before);
+    const positioned = this.list(chatJid)
+      .map((message) => ({ message, at: { ts: timestampOf(message), seq: this.seqOf(message) } }))
+      .filter(({ at }) => !cursor || isBefore(at, cursor))
+      .sort((a, b) => a.at.ts - b.at.ts || a.at.seq - b.at.seq);
+
+    const start = Math.max(0, positioned.length - limit);
+    const messages = positioned.slice(start).map(({ message }) => message);
+    return start > 0 ? { messages, nextCursor: encodeCursor(positioned[start].at) } : { messages };
   }
 
   /** The first stored message with the lowest timestamp. */
@@ -202,6 +228,10 @@ export class MemoryMessageStore implements MessageStore {
     const index = new Map<string, Map<string, number>>();
     for (const [jid, messages] of chats) {
       index.set(jid, buildMessageIdIndex(messages));
+      // A file from an older version can hold values that are not messages.
+      for (const message of messages) {
+        if (message && typeof message === "object") this.seqOf(message);
+      }
       loaded += messages.length;
     }
 
@@ -239,6 +269,15 @@ export class MemoryMessageStore implements MessageStore {
 
   destroy(): void {
     this.close();
+  }
+
+  private seqOf(message: MiawMessage): number {
+    let seq = this.seqs.get(message);
+    if (seq === undefined) {
+      seq = this.nextSeq++;
+      this.seqs.set(message, seq);
+    }
+    return seq;
   }
 
   /** Index of a stored message in its chat bucket, by message id. */

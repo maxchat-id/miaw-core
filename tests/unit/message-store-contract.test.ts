@@ -174,6 +174,46 @@ describe.each(implementations)("MessageStore contract: %s", (_name, make) => {
     expect(store.list(CHAT_A).map((m) => m.id)).toEqual(["m1", "m2"]);
   });
 
+  it("pages a chat newest first by (timestamp, stored order), placeholders left out", () => {
+    // Three messages in one second: the cursor must not skip or repeat any.
+    store.put(message("a", { timestamp: 1000 }));
+    store.put(message("c1", { timestamp: 3000 }));
+    store.put(message("b1", { timestamp: 2000 }));
+    store.put(placeholder("p", { timestamp: 2000 }));
+    store.put(message("b2", { timestamp: 2000 }));
+    store.put(message("", { timestamp: 2000, text: "no id" }));
+    store.put(message("other", { from: CHAT_B, timestamp: 2500 }));
+
+    const first = store.page(CHAT_A, { limit: 2 });
+    expect(first.messages.map((m) => m.id)).toEqual(["", "c1"]);
+    expect(first.nextCursor).toEqual(expect.any(String));
+
+    const second = store.page(CHAT_A, { limit: 2, before: first.nextCursor });
+    expect(second.messages.map((m) => m.id)).toEqual(["b1", "b2"]);
+
+    const last = store.page(CHAT_A, { limit: 2, before: second.nextCursor });
+    expect(last.messages.map((m) => m.id)).toEqual(["a"]);
+    expect(last.nextCursor).toBeUndefined();
+
+    expect(store.page(CHAT_A, { limit: 10 }).nextCursor).toBeUndefined();
+    expect(store.page(CHAT_B, { limit: 10 }).messages.map((m) => m.id)).toEqual(["other"]);
+    expect(store.page("missing@s.whatsapp.net", { limit: 10 })).toEqual({ messages: [] });
+  });
+
+  it("keeps a message's place in the pages when it is upgraded or updated", () => {
+    store.put(message("a", { timestamp: 1000 }));
+    store.put(placeholder("b", { timestamp: 1000 }));
+    store.put(message("c", { timestamp: 1000 }));
+    store.put(message("b", { timestamp: 1000 }));
+    store.update(CHAT_A, "a", (m) => ({ ...m, text: "edited" }));
+
+    expect(store.page(CHAT_A, { limit: 10 }).messages.map((m) => m.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("rejects a cursor it did not make", () => {
+    expect(() => store.page(CHAT_A, { limit: 1, before: "not a cursor" })).toThrow(RangeError);
+  });
+
   it.each(["close", "destroy"] as const)("stores and returns nothing after %s", (method) => {
     store.put(message("m1"));
     store[method]();
@@ -183,6 +223,7 @@ describe.each(implementations)("MessageStore contract: %s", (_name, make) => {
     expect(store.findMessages({ id: "m1" })).toEqual([]);
     expect(store.update(CHAT_A, "m1", (m) => m)).toBe(false);
     expect(store.list(CHAT_A)).toEqual([]);
+    expect(store.page(CHAT_A, { limit: 10 })).toEqual({ messages: [] });
     expect(store.oldest(CHAT_A)).toBeUndefined();
     expect(store.newest(CHAT_A)).toBeUndefined();
     expect(store.counts()).toEqual(new Map());

@@ -29,11 +29,17 @@ import {
   type MemoryMessageStoreLimits,
 } from "./memory-message-store.js";
 import {
+  decodeCursor,
+  encodeCursor,
+  isBefore,
   isPlaceholderMessage,
   MessageStoreError,
   MessageStoreUnavailableError,
   timestampOf,
+  type MessagePage,
+  type MessagePosition,
   type MessageStore,
+  type PageOptions,
   type PutResult,
   type StoredMessageMatch,
 } from "./message-store.js";
@@ -138,6 +144,23 @@ function prepareStatements(db: DatabaseSync) {
     newest: db.prepare(
       "SELECT ts, payload FROM messages WHERE chat_jid = ? ORDER BY ts DESC, seq DESC LIMIT 1"
     ),
+    page: db.prepare(
+      `SELECT seq, ts, payload FROM messages
+        WHERE chat_jid = ? AND placeholder = 0 AND (ts < ? OR (ts = ? AND seq < ?))
+        ORDER BY ts DESC, seq DESC LIMIT ?`
+    ),
+    // The newest rows of each chat and of the instance, oldest first. The
+    // window runs on the (chat_jid, ts, seq) index; only kept rows are read.
+    warm: db.prepare(
+      `SELECT m.chat_jid, m.payload FROM messages m JOIN (
+         SELECT seq, ts FROM (
+           SELECT seq, ts, row_number() OVER (
+             PARTITION BY chat_jid ORDER BY ts DESC, seq DESC) AS rank
+           FROM messages)
+         WHERE rank <= ? ORDER BY ts DESC, seq DESC LIMIT ?
+       ) kept ON m.seq = kept.seq
+       ORDER BY kept.ts, kept.seq`
+    ),
     counts: db.prepare("SELECT chat_jid, visible FROM chat_counts"),
     stats: db.prepare("SELECT count(*) AS chats, total(total) AS messages FROM chat_counts"),
   };
@@ -201,12 +224,15 @@ export class SqliteMessageStore implements MessageStore {
         db.exec("COMMIT");
       }
       this.statements = prepareStatements(db);
+      this.warm(this.statements);
     } catch (error) {
       try {
         db?.close();
       } catch {
         // Already failing; the open error is the one to report.
       }
+      this.statements = undefined;
+      this.cache.clear();
       throw new MessageStoreUnavailableError(
         `Cannot open message store ${this.file}: ${(error as Error).message}`,
         { cause: error }
@@ -296,6 +322,36 @@ export class SqliteMessageStore implements MessageStore {
   /** The cached messages of a chat that are not placeholders, in stored order. */
   list(chatJid: string): MiawMessage[] {
     return this.cache.list(chatJid);
+  }
+
+  /**
+   * Pending messages come after every row of the database, as they will
+   * when they are written.
+   */
+  page(chatJid: string, { limit, before }: PageOptions): MessagePage {
+    const cursor = before === undefined ? undefined : decodeCursor(before);
+    if (!this.statements) return { messages: [] };
+
+    const max = Number.MAX_SAFE_INTEGER;
+    const { ts, seq } = cursor ?? { ts: max, seq: max };
+    const rows: { message: MiawMessage; at: MessagePosition }[] = this.statements.page
+      .all(chatJid, ts, ts, seq, limit + 1)
+      .map((row) => ({
+        message: parse(row.payload),
+        at: { ts: Number(row.ts), seq: Number(row.seq) },
+      }));
+
+    let pendingSeq = max - this.pending.size;
+    for (const message of this.pending.values()) {
+      const at = { ts: timestampOf(message), seq: pendingSeq++ };
+      if (message.from !== chatJid || isPlaceholderMessage(message)) continue;
+      if (!cursor || isBefore(at, cursor)) rows.push({ message, at });
+    }
+    rows.sort((a, b) => b.at.ts - a.at.ts || b.at.seq - a.at.seq);
+
+    const page = rows.slice(0, limit).reverse();
+    const messages = page.map(({ message }) => message);
+    return rows.length > limit ? { messages, nextCursor: encodeCursor(page[0].at) } : { messages };
   }
 
   hold(chatJid: string): void {
@@ -393,6 +449,23 @@ export class SqliteMessageStore implements MessageStore {
       this.failing = false;
       this.droppingReported = false;
     }
+  }
+
+  /** Fill the cache with what the memory store would have loaded from its file. */
+  private warm(statements: Statements): void {
+    const { maxMessagesPerChat, maxStoredMessages } = this.options.cacheLimits;
+    const chats = new Map<string, MiawMessage[]>();
+    const rows = statements.warm.all(
+      maxMessagesPerChat > 0 ? maxMessagesPerChat : Number.MAX_SAFE_INTEGER,
+      maxStoredMessages > 0 ? maxStoredMessages : -1
+    );
+    for (const row of rows) {
+      const chatJid = row.chat_jid as string;
+      let bucket = chats.get(chatJid);
+      if (!bucket) chats.set(chatJid, (bucket = []));
+      bucket.push(parse(row.payload));
+    }
+    this.cache.load(chats);
   }
 
   /** Whether a message is new, replaces a stored placeholder, or is already stored. */
