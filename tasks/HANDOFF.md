@@ -1,66 +1,52 @@
 # HANDOFF — Issue #16: store pesan miaw pakai SQLite per instance
 
 Issue: https://github.com/maxchat-id/miaw-core/issues/16 (label enhancement, assignee mishbah)
-Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
+Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 
-## 1. Yang baru selesai (sesi 2026-12-04, ke-2)
+## 1. Yang baru selesai (sesi 2026-12-04, ke-5) — T4 selesai
 
-- **Gate T0–T2 lolos.** Jawaban dikomentari di #16
-  (https://github.com/maxchat-id/miaw-core/issues/16#issuecomment-7403369678), tiga checklist
-  "Pertanyaan" di body #16 dicentang.
-  - T0: user konfirmasi **ada** konsumen history > 500/chat (fitur tidak disebut).
-  - T1: dev-mis `v22.21.0` (`/usr/bin/node`, sama dengan exe proses miaw-api pid 824). PROD
-    **diasumsikan** Node 22 atas keputusan user; host PROD miaw tidak terpetakan di memori/skill.
-    Driver: `node:sqlite`, `engines.node` → `>=22.13`.
-  - T2: retensi bisa diatur: opsi `messageRetentionDays` di `MiawClient`, env
-    `MESSAGE_RETENTION_DAYS` di miaw-api, default 90, `0` = tanpa batas umur.
-  - Tambahan: retensi **per instance** (create body `clientOptions.messageRetentionDays`, fallback env)
-    dan bisa diubah via `PATCH /instances/:id` tanpa reconnect. Masuk scope #16, dikomentari di issue
-    (https://github.com/maxchat-id/miaw-core/issues/16#issuecomment-7404094519) dengan AC teknis 9–10
-    baru. AC 9–10 hanya ada di komentar, belum di body issue — gabungkan di T13.
+- **D12** dijawab: Skip (isi celah history otomatis setelah mati listrik tidak dicatat/dibangun). Dicatat di R11 + Decisions log.
+- **Eng review selesai**: Approval readiness PASS (R1–R11 = D1–D12 approved), reality rows 7/7
+  (`PLAN_REALITY verdict=complete`, 1 unverified: Node PROD), Required outputs + `## GSTACK REVIEW REPORT`
+  ditulis. Log: `gstack-review-log` plan-eng-review `issues_open` (31 temuan terpetakan, 0 unresolved,
+  0 critical gap), decision log, telemetry `gstack-skill-end` success.
+- **Implementation Tasks T1–T9** di plan-review.md (juga `gstack-tasks add --phase eng-review`, 9 task).
+- Test plan artifact diperbarui (D8–D10, R3 tidak lagi pending):
+  `~/.gstack/projects/maxchat-id-miaw-core/xan-feat-16-sqlite-message-store-eng-review-test-plan-20261204-151117.md`.
+- Navigasi: user pilih **implementasi di sesi baru**. Model implementasi rekomendasi gstack: claude-opus-5-5.
 
 ## 2. File berubah
 
-- `tasks/plan.md` — status, bagian Gate, baris Retensi (per instance + PATCH) di Desain, 4 baris Decisions log.
-- `tasks/todo.md` — T0–T2 dicentang.
-- `tasks/HANDOFF.md` — file ini.
-- `package.json` — **bukan dari sesi ini**, belum di-commit (`jest --runInBand` di test scripts).
-  Biarkan; jangan ikut commit trio.
+- `tasks/plan-review.md` — dipecah (batas 500 baris): header, scope, outside voice pass 2, R8–R11, readiness,
+  reality rows, Required outputs, report (422 baris). `tasks/plan-review-1.md` — **baru**: Scope Challenge findings, Section 1–4, R1–R7.
+- `tasks/plan.md` — Status (T4 selesai), Decisions log + D12.
+- `tasks/todo.md` — T4 dicentang; T5/T6/T7/T9/T10 diperbarui sesuai keputusan (T9: file asli tidak di-rename).
+- `package.json` — `jest --runInBand` (test wajib serial) di-commit `4d26620`.
+- Trio + plan-review*.md di-commit di akhir sesi (`docs(tasks): finish #16 eng review`).
 
 ## 3. Keputusan
 
-Lihat **Decisions log** di [plan.md](plan.md). Baru sesi ini: gate lolos, `node:sqlite` +
-`engines >=22.13`, retensi 90 hari configurable, retensi per instance + PATCH.
+Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12.
 
 ## 4. Setengah jalan / masalah diketahui
 
-- Belum ada kode, belum ada test gagal.
-- Titik sentuh miaw-api untuk retensi (belum diubah, repo `../miaw-api`):
-  `src/services/InstanceManager.ts:455` (`createClient`, pola fallback `syncFullHistory`),
-  `:42` (`persistableClientOptions`, ikut persist), `src/routes/instances.ts:222` (PATCH, kini hanya
-  webhook), schema `updateInstance` di `src/schemas/index.ts`; cek juga `src/routes/v2/instances.ts`.
-  Checkout miaw-api saat ini `fix/core-8-message-store-shutdown`, bukan `fix/bound-message-store`.
-- Node PROD belum diverifikasi: wajib cek exe proses miaw-api PROD sebelum T16 (kalau <22.13,
-  `node:sqlite` butuh flag atau ganti `better-sqlite3`).
-- `node:sqlite` di Node 22 masih mengeluarkan `ExperimentalWarning` saat import; putuskan di T3
-  apakah ditekan atau dibiarkan.
-- Node lokal `v24.22.1` (cukup). Jest pakai `--experimental-vm-modules`; pastikan `node:sqlite`
-  bisa di-import di bawah Jest sebelum T6.
-- PR #15 (core + api) belum dibuka iqbal; kalau `fix/bound-message-store` di-rebase, rebase
-  `feat/16-sqlite-message-store` juga.
-- PR #14 (`fix/13-post-pairing-reconnect`) masih open; cek saat wiring lifecycle DB di reconnect.
-- Template spec delivery-desk (`references/spec-templates.md`) tidak ditemukan di mesin ini.
+- Body/AC issue #16 masih menyebut blob proto, rename `.migrated`, hapus DB saat `DELETE /instances/:id` —
+  ditimpa keputusan; sinkronkan di T13 (review task T9).
+- Masalah lama tetap: Node PROD belum diverifikasi (sebelum T16); checkout miaw-api `fix/core-8-message-store-shutdown`;
+  PR #15 belum dibuka; PR #14 masih open.
 
-## 5. Next task: T3 (desain final)
+## 5. Next task: T5 — commit refactor murni `MessageStore` + `MemoryMessageStore` (D5)
 
-1. Baseline: `git grep -n messagesStore src/client/MiawClient.ts` (±28 titik) dan baca
-   `src/utils/message-store.ts` (#15).
-2. Petakan tiap titik ke metode interface `MessageStore` (put, putMany, get, listByChat, delete,
-   update, prune, close, destroy); tandai mana yang sync dan harus jadi async (Baileys
-   `getMessage`, quote lookup, poll decrypt).
-3. Tulis ke plan.md: tabel titik → metode, Impact Analysis dengan baris konkret, keputusan
-   ExperimentalWarning, dan alur retensi per instance (setter `MiawClient` + PATCH miaw-api). Lalu T4: `pi-review --plan tasks/plan.md` + eng review, tunggu approval.
+Langkah pertama:
+1. Catat baseline hijau 7 suite #15: `npx jest tests/unit/{message-store,message-store-limits,message-store-persistence,load-older,history-sync,clear-session,chat-management}.test.ts`
+   (dengan `NODE_OPTIONS='--experimental-vm-modules'`, `--runInBand`).
+2. Buat interface `MessageStore` (tabel di plan.md "Interface `MessageStore`") + `MemoryMessageStore` di `src/utils/`,
+   pindahkan logika #15 dari `src/client/MiawClient.ts:4103-4250` (storeMessage/trim/hold/`replaceMessageBucket`,
+   `messageIdIndex`, `storedMessageCount`); `MiawClient` pakai field `messageStore`.
+3. Ubah 9 file test yang menyentuh field privat (plan.md Remediasi 13) ke store/accessor tanpa mengubah `expect`.
+
+Acceptance: 7 suite + full `npm test` hijau, `npm run build` + `npm run lint` bersih → commit. Lalu commit terpisah D4 `newest/oldest` (ts,seq).
 
 ## 6. Perintah test
 

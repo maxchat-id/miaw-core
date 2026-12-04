@@ -6,16 +6,16 @@
 - [x] T2 Putuskan retensi default; update issue #16 dengan jawaban T0–T2
 
 ## Phase 1 — Plan
-- [ ] T3 Root cause/desain final + Impact Analysis di plan.md (nama fungsi + baris konkret)
-- [ ] T4 Plan cross-check: `pi-review --plan tasks/plan.md` + eng review → tunggu approval user
+- [x] T3 Root cause/desain final + Impact Analysis di plan.md (nama fungsi + baris konkret)
+- [x] T4 Plan cross-check: `pi-review --plan tasks/plan.md` + eng review → approved ([plan-review.md](plan-review.md), tasks T1–T9 di sana)
 
 ## Phase 2 — Implement (tdd, branch dari `fix/bound-message-store`)
-- [ ] T5 Interface `MessageStore` + `MemoryMessageStore` (refactor #15, suite #15 tetap hijau)
-- [ ] T6 `SqliteMessageStore` + suite kontrak bersama
-- [ ] T7 Wire `MiawClient` lewat interface + flag `MESSAGE_STORE`
+- [ ] T5 Interface `MessageStore` + `MemoryMessageStore` — commit refactor murni (D5): 7 suite #15 + 9 file test field privat, `expect` tidak berubah; lalu commit terpisah `newest/oldest` (ts,seq) kedua mode (D4)
+- [ ] T6 `SqliteMessageStore` + suite kontrak bersama (WAL+NORMAL D6, `chat_counts` trigger D7, index `(ts)`); tulis gagal → cache + antrean ter-pin + kode error (D3/D9/D11)
+- [ ] T7 Wire `MiawClient` lewat interface + flag `MESSAGE_STORE`; paging `limit` 1..500/`before`/`nextCursor` + CLI `--limit` (D10); warm cache (O5); `getStoredMessage` salinan (O6)
 - [ ] T8 Retensi + incremental vacuum
-- [ ] T9 Migrasi streaming JSON → DB, rename `.migrated`
-- [ ] T10 Lifecycle: close di dispose, hapus di logout/clearSession; miaw-api env + shutdown close
+- [ ] T9 Migrasi union `messages.json`→`.untrimmed` per batch 5000 + progress, reader async resumable, maks 2 bersamaan (D2/D8/O1/O3a); file asli **tidak** di-rename
+- [ ] T10 Lifecycle: DB tetap buka saat disconnect (O2), close di dispose, hapus di logout/clearSession; miaw-api env + shutdown close + retensi create/PATCH/v2 + 4 schema respons (O7) + `getStoredMessage` di 3 route
 - [ ] CP1 — full suite hijau core + api
 
 ## Phase 3 — Verifikasi + review

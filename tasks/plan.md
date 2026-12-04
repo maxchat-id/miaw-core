@@ -2,8 +2,9 @@
 
 ## Status (2026-12-04)
 
-Phase 0 (Gate) **selesai**: ada konsumen, driver `node:sqlite`, retensi 90 hari bisa diatur.
-Jawaban di komentar #16 (issuecomment-7403369678). Berikutnya T3. Belum ada kode.
+Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
+(D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
+menimpa T3 bila bertentangan. Belum ada kode; berikutnya T5.
 
 ## Goal
 
@@ -15,7 +16,7 @@ dan tidak ada lagi penulisan ulang seluruh file. Batas berpindah dari jumlah pes
 
 1. ~~Konsumen history > 500/chat~~ → **ada** (dikonfirmasi user, fitur tidak disebut).
 2. ~~Versi Node~~ → dev-mis `v22.21.0` (exe proses miaw-api dicek), PROD diasumsikan Node 22
-   (verifikasi ulang di T16). Driver **`node:sqlite`**, `engines.node` → `>=22.13`.
+   (verifikasi ulang di T16). Driver **`node:sqlite`**, dimuat lazy; `>=22.13` hanya untuk mode sqlite (lihat T3).
 3. ~~Retensi default~~ → 90 hari, opsi `messageRetentionDays` + env `MESSAGE_RETENTION_DAYS`, `0` = tanpa batas.
 
 ## Desain
@@ -24,8 +25,10 @@ dan tidak ada lagi penulisan ulang seluruh file. Batas berpindah dari jumlah pes
   delete, update, prune(olderThan), close, destroy). Implementasi `MemoryMessageStore` = logika #15
   (`src/utils/message-store.ts`), `SqliteMessageStore` = baru. `MiawClient` hanya bicara ke interface.
 - **Hot cache:** saat `sqlite`, batas memori #15 tetap aktif sebagai cache; miss → baca SQLite.
-- **Skema:** `messages(id, chat_jid, sender, ts, type, from_me, payload BLOB, PRIMARY KEY(chat_jid,id))`,
-  index `(chat_jid, ts)` dan `(id)`. `user_version` untuk migrasi skema.
+- **Skema:** `messages(seq INTEGER PRIMARY KEY, chat_jid, id, from_me, ts, placeholder, payload TEXT)`;
+  payload = JSON compact #15 (tanpa thumbnail). `UNIQUE(chat_jid,id) WHERE id <> ''` (parsial: id kosong
+  tetap di-append seperti sekarang). Index `(chat_jid, ts, seq)`, `(id)`, `(ts)` (prune global; eng S4#3). Tabel `meta` (penanda
+  migrasi). `user_version` untuk migrasi skema.
 - **Tulis:** prepared statement; history sync → satu transaksi per batch; live → INSERT langsung.
 - **Retensi:** opsi `messageRetentionDays` (default 90, `0` = off; miaw-api: env `MESSAGE_RETENTION_DAYS`); **per instance**: miaw-api `clientOptions.messageRetentionDays` saat create, persist di
   `instances.json`, fallback env lalu 90 — pola sama dengan `syncFullHistory` di `InstanceManager.createClient`.
@@ -33,34 +36,222 @@ dan tidak ada lagi penulisan ulang seluruh file. Batas berpindah dari jumlah pes
   berlaku di siklus prune berikutnya tanpa reconnect, ikut di-persist. Timer per instance (atau satu global), `DELETE WHERE ts < ?` bertahap per chunk,
   `auto_vacuum=INCREMENTAL` + `incremental_vacuum`.
 - **Memori:** `cache_size` negatif (KB) dari env; `mmap_size=0`.
-- **Lifecycle:** buka di `connect()`, tutup di dispose/disconnect, hapus file (+`-wal`,`-shm`) di
-  logout/`clearSession`. miaw-api shutdown → close semua DB.
-- **Migrasi:** file JSON/`.untrimmed` ada + DB kosong → impor streaming (pakai parser streaming #15)
-  dalam batch, lalu rename `.migrated`. Gagal di tengah → transaksi rollback, file tidak di-rename,
-  coba lagi di start berikutnya.
+- **Durabilitas (eng D6):** `journal_mode=WAL`, `synchronous=NORMAL` — tahan crash proses; mati listrik
+  bisa kehilangan commit sejak checkpoint terakhir. Pemulihan: pesan itu sudah ter-emit ke webhook
+  (Mongo backend) dan bisa diambil ulang dari HP via Load Older (dedup).
+- **Lifecycle:** buka di `connect()` (idempoten), **tetap terbuka saat `disconnect()`** (O2), tutup di `dispose()`, hapus file (+`-wal`,`-shm`) di
+  logout/`clearSession`. miaw-api shutdown → close semua DB. `deleteInstance` tetap seperti sekarang
+  (hanya `dispose`, sesi + DB tetap di disk).
+- **Migrasi:** lihat Remediasi T4 butir 7 (union `messages.json` + `.untrimmed`, file asli **tidak**
+  di-rename).
+
+## Desain final (T3, baseline `1760e07`)
+
+### Temuan yang mengubah desain
+
+1. **`node:sqlite` sinkron** (`DatabaseSync`). Tidak ada titik yang harus berubah sync → async.
+   Query per pesan (µs, indexed) di event loop aman; query besar selalu pakai `LIMIT`.
+2. **Baileys `getMessage` tidak dipasang** di `makeWASocket` (`MiawClient.ts:438`). Tidak ada hook
+   Baileys yang membaca store. Edit/delete/react/quote **tidak** membaca store di core.
+3. **Lookup quote/edit/delete/react ada di miaw-api**, lewat `getChatMessages(chat).find(id)`, dan
+   tanpa `chatJid` memindai semua chat (`getMessageCounts().keys()` → `getChatMessages` tiap chat):
+   `src/routes/messaging.ts:33` (`findMessageById`), `src/routes/v2/messaging-mutations.ts:72`
+   (`requireMessage`). Dengan SQLite 90 hari ini memuat seluruh chat ke RAM per request →
+   **wajib** metode baru `MiawClient.getStoredMessage(id, chatJid?)` dan miaw-api pindah ke situ.
+4. **Dedup harus ke DB, bukan cache.** Pesan yang sudah keluar dari cache lalu dikirim ulang
+   (reconnect backlog) akan dianggap baru dan memicu `message` dua kali. `put` di SQLite =
+   `INSERT … ON CONFLICT(chat_jid,id) DO UPDATE … WHERE placeholder=1`, hasil dari `changes()`.
+5. **`getChatMessages` tanpa batas.** Dipanggil dari `basic-gets.ts:296`, `v2/chats.ts:130`.
+   Dengan SQLite chat ramai 90 hari = ratusan ribu baris. → tambah opsi `{ limit, before }`.
+6. `@types/node` masih `^20` (20.19.43): tidak punya tipe `node:sqlite` → naik ke `^22`.
+   Runtime `node:sqlite` di Jest (`--experimental-vm-modules`) sudah dicek jalan (probe, dihapus).
+
+### Interface `MessageStore` (sinkron)
+
+| Metode | Arti |
+|---|---|
+| `put(msg) → "inserted"\|"upgraded"\|"duplicate"` | dedup by `(chat,id)`, placeholder boleh di-upgrade |
+| `transaction(fn)` | batch history sync; memory = langsung jalankan `fn` |
+| `get(chat, id)` / `findMessages({id, fromMe?})` | satu pesan / semua baris ber-id itu (index `(id)`) |
+| `update(chat, id, fn)` | ganti pesan (mention phone, poll vote); bukan mutasi |
+| `list(chat, {limit?, before?}) → {messages, nextCursor?}` | non-placeholder, urut `(ts,seq)` naik; tanpa opsi = isi cache |
+| `hold(chat)` | tahan chat dari trim cache (Load Older, invarian #15) |
+| `oldest(chat)` / `newest(chat)` | anchor Load Older / `getLastMessages` |
+| `counts()` | `Map<chat, n>` non-placeholder |
+| `stats()` | debug `chats`/`messages` |
+| `prune(olderThanSec)` | DB + cache; memory: no-op (batas jumlah #15 sudah) |
+| `close()` / `destroy()` | lifecycle; sesudahnya semua metode no-op |
+
+`MemoryMessageStore` = `messagesStore` + `messageIdIndex` + `storedMessageCount` + trim/hold #15
+dipindah apa adanya; checkpoint JSON #8/#11/#15 tetap di `MiawClient` dan hanya aktif saat `memory`.
+`SqliteMessageStore` = DB + **hot cache** (`MemoryMessageStore` dengan batas #15, tanpa persist):
+tulis ke DB dulu lalu cache; baca cache dulu, miss → DB. Cache boleh membuang apa pun.
+
+### Titik → metode (`src/client/MiawClient.ts`)
+
+| Baris | Fungsi | Kini | Jadi |
+|---|---|---|---|
+| 267 | field | `messagesStore: Map` | `messageStore: MessageStore` |
+| 415 | `connect` | `loadMessagesFromFile()` | memory: sama; sqlite: `open()` + migrasi |
+| 669, 672 | `connection.update` debug | `.size` | `stats()` |
+| 783–810 | `messaging-history.set` | loop `addMessageToStore` + `saveMessagesToFile` | dibungkus `transaction()` |
+| 961 | `messages.upsert` | `storeMessage(normalized)` | `put()` (dedup DB, temuan 4) |
+| 1817 | `addMessageToStore` | `storeMessage(n, false)` | `put()` |
+| 1839–1876 | `resolveStoredMentionPhones` | index bucket + ganti elemen | `get` + `update` |
+| 1879 | `storedMessageIndex` | index bucket | dipindah ke Memory store |
+| 2681–2700 | `handlePollVote` | `bucket.findIndex` | `get(chat,id)` + `update` + cek `persistenceEpoch` (Remediasi 9) |
+| 4103–4250 | `storeMessage`, trim, `replaceMessageBucket` | logika #15 | isi `MemoryMessageStore.put` |
+| 4371 | `invalidateSessionData` | `.clear()` | `destroy()` (sqlite: close + unlink `messages.db{,-wal,-shm}`) **sebelum** `authHandler.clearSession()` |
+| 4390–4560 | checkpoint/serialize | tulis JSON | sqlite: `saveMessagesToFile` no-op |
+| 4676–4790 | `loadMessagesFromFile` | stream JSON | memory: sama; sqlite: jadi sumber migrasi |
+| 4802 | `getMessageCounts` | loop Map | `counts()`; sqlite: tabel `chat_counts` dijaga trigger, tanpa scan saat restart (eng D7) |
+| 4819 | `getChatMessages` | semua isi bucket | `list(chat, opts)`; opsi baru `{limit, before}` |
+| 4865–4890 | `loadMoreMessages` | `find` + scan bucket @lid | `findMessages({id,fromMe})` lalu filter `mayBelongToChat` (Remediasi 5); `oldest(chat)`; `hold(chat)` |
+| 5380 | `getLastMessages` | elemen terakhir array (salah setelah Load Older) | `newest(chat)` = (ts, seq) terbesar, **kedua mode** (eng D4) |
+| baru | `getStoredMessage(id, chatJid?)` | — | publik; `get` atau `findMessages({id})` (temuan 3) |
+| baru | `setMessageRetentionDays(n)` | — | publik; ubah opsi, prune berikutnya pakai nilai baru |
+
+Catatan perilaku: lihat Remediasi T4 butir 1 (disetujui user: tanpa opsi = isi cache di kedua mode).
+
+### ExperimentalWarning
+
+Node 24 (lokal) tidak mengeluarkan warning; Node 22.x mengeluarkan satu baris saat import.
+Keputusan: **dibiarkan**, tapi `node:sqlite` di-load **lazy** (`createRequire`/dynamic import di
+`SqliteMessageStore`) hanya saat `messageStore: "sqlite"`, sehingga pengguna `memory` tidak melihat
+apa pun dan tidak butuh Node 22. `engines.node` tetap `>=18` di core; syarat `>=22.13` hanya
+berlaku untuk mode sqlite, dicek saat `open()` → error jelas. (Mengganti `engines` di rencana awal.)
+
+### Alur retensi per instance
+
+- Core: opsi `messageRetentionDays` (default 90, `0` = off). `SqliteMessageStore` punya timer
+  `unref` per instance (tiap 1 jam + sekali setelah open): `DELETE … WHERE rowid IN (SELECT rowid
+  … WHERE ts < ? LIMIT 5000)` berulang dengan `setImmediate` di antara chunk, lalu
+  `PRAGMA incremental_vacuum`. `setMessageRetentionDays(n)` hanya mengganti angka; siklus berikutnya
+  memakainya. Tidak ada reconnect.
+- miaw-api (`../miaw-api`):
+  - `src/services/InstanceManager.ts:455` `createClient`: `messageRetentionDays =
+    config.clientOptions?.messageRetentionDays ?? this.options.defaultMessageRetentionDays`
+    (env `MESSAGE_RETENTION_DAYS`), pola sama `syncFullHistory`. Juga `messageStore` dari env
+    `MESSAGE_STORE`.
+  - `:42` `persistableClientOptions`: sudah ikut persist (hanya `proxy` dibuang) — cukup tipe.
+  - `:333` `updateWebhook` → diperluas (atau `updateInstance`) menerima `messageRetentionDays`,
+    panggil `client.setMessageRetentionDays`, simpan ke `config.clientOptions`, `persist()`.
+  - `src/routes/instances.ts:222` PATCH + schema `updateInstance` (`src/schemas/index.ts:143`):
+    tambah `messageRetentionDays: integer ≥ 0`; response ikut menampilkannya.
+  - v2: lewat runtime options (Remediasi T4 butir 10).
+  - Lookup satu pesan → `client.getStoredMessage(id, chatJid)`: lihat Remediasi T4 butir 3.
+
+## Remediasi T4 (pi-review 2026-12-04, semua klaim file:line diverifikasi)
+
+1. **Paging, semantik sama di dua mode** (keputusan user). `getChatMessages(jid)` tanpa opsi = isi
+   hot cache (≤`maxMessagesPerChat` terbaru + chat yang sedang ditahan Load Older), persis perilaku
+   memory sekarang. History lebih dalam: `getChatMessages(jid, { limit, before })`, `before` = cursor
+   opaque dari `(ts, seq)` (ts hanya detik, `MessageHandler.ts:131`), hasil ditambah `nextCursor`.
+   Memory store memberi `seq` monoton saat `put`/load. **Batas (eng D10):** core clamp `limit` 1..500,
+   `before` tanpa `limit` → 50; API query `limit` 1..500 default 50 (400 bila di luar); CLI `--limit`
+   diteruskan ke `getChatMessages`. miaw-api: query `limit`/`before` + `nextCursor`
+   di `basic-gets.ts:275-296` dan `v2/chats.ts:116-136`.
+2. **Load Older tetap terbaca.** Invarian hold #15 (`MiawClient.ts:772-780`) masuk `MessageStore`
+   (`hold(chat)`): baris yang dimuat Load Older masuk cache dan ditahan, sehingga alur "load lalu
+   baca ulang" (`cli/commands/get.ts:417`, `v2/chats.ts:116`) tetap jalan tanpa cursor.
+3. **Semua lookup satu pesan pindah ke `getStoredMessage(id, chatJid?)`:** miaw-api
+   `messaging.ts:33` `findMessageById`, `v2/messaging-mutations.ts:72` `requireMessage`,
+   `v2/messaging-send.ts:62-88` `resolveQuoted`; core CLI `cli/commands/media.ts:33`.
+   (`get.ts:417` hanya menghitung — tetap `getChatMessages`.)
+4. **Id kosong** tidak di-dedup (sekarang di-append, `MiawClient.ts:4118`, test
+   `message-store.test.ts:199`): PK surrogate `seq` + unique parsial (lihat Skema).
+5. **Anchor Load Older:** `findMessages({ id, fromMe })` mengembalikan semua baris ber-id itu;
+   klien memfilter `fromMe` + `mayBelongToChat`, prioritas chat persis, baru alias @lid
+   (sama dengan `MiawClient.ts:4872-4879`).
+6. **Gagal buka tidak boleh reconnect selamanya.** `open()` membuat folder instance sendiri
+   (`mkdirSync recursive`; `AuthHandler.initialize` baru membuatnya setelah load, `:22`). Node
+   <22.13 / `node:sqlite` tak ada → dicek di **constructor** `MiawClient` (throw, miaw-api create
+   gagal jelas). Error buka DB (korup, izin) → `MessageStoreUnavailableError`: di catch `connect`
+   (`MiawClient.ts:488`) tidak `scheduleReconnect`, state `disconnected`, emit `error`.
+7. **Migrasi:** DB baru + ada `messages.json` dan/atau `.untrimmed` → impor **union** keduanya
+   (`messages.json` dulu, lalu baris yang belum ada dari `.untrimmed`; outside voice O1) lewat `put`
+   (dedup + upgrade placeholder), reader async resumable (posisi byte + state parser; O3a),
+   **transaksi per 5000 pesan** + `meta.migration_progress` (posisi per file), resume dari progress;
+   reader yield antar batch. Status `migrating` menahan prune; `destroy`/`close` menunggu batch
+   berjalan lalu berhenti; `connect` await migrasi sebelum `makeWASocket` (invarian + test). (eng D2) File asli **tidak** di-rename/dihapus;
+   `meta.migrated_json` = size+mtime keduanya, sehingga file yang berubah (kembali dari rollback)
+   diimpor ulang dengan aman (dedup). Gagal → batch berjalan di-rollback, batch sebelumnya tetap; start berikutnya lanjut dari progress.
+   **Rollback:** `MESSAGE_STORE=memory` → memuat `messages.json` apa adanya (isi saat migrasi);
+   pesan yang masuk setelah migrasi hanya ada di DB (dan Mongo backend) — diterima, dicatat di runbook.
+8. **Retensi juga ke cache:** `prune` membuang entri cache dengan ts < cutoff; baca dari cache
+   menolak ts < cutoff aktif. Test: setelah prune/ubah retensi, `get`/`list`/`counts` langsung konsisten.
+9. **clearSession vs socket aktif:** store yang sudah `destroy()`/`close()` jadi no-op (put →
+   `"duplicate"`, get → undefined), dan `handlePollVote` (`MiawClient.ts:1019-1024`) cek
+   `persistenceEpoch` seperti upsert. Test: clearSession saat `messages.update` masuk.
+10. **miaw-api create + response + v2** (keputusan user: v1 PATCH + v2 runtime): tambah
+    `messageRetentionDays` ke schema `clientOptions` (`schemas/index.ts:111-130`, `additionalProperties:
+    false`), `InstanceClientOptions` (`types/index.ts:22-32`), `InstanceState` (`:43-52`) untuk respons
+    PATCH (`routes/instances.ts:289`). Core `RuntimeOptions` (`src/types/index.ts:445`) + `setRuntimeOptions`
+    dapat `messageRetentionDays`; route v2 `v2/session.ts:185-248` memanggil lewat `InstanceManager`
+    agar ikut persist.
+11. **Hapus instance** = sesi dipertahankan (perilaku `deleteInstance` sekarang, `InstanceManager.ts:305`);
+    `dispose()` menutup DB. Klaim "hapus instance = hapus folder" dikoreksi jadi "logout/clearSession".
+12. **Payload JSON compact** (keputusan user), bukan protobuf; round-trip sudah dites di
+    `message-store-persistence.test.ts:399-426`.
+13. **Test yang menyentuh field privat** (9 file, O9): message-store, -limits, -persistence, mentions,
+    chat-management, rich-messages, load-older, disconnect-state, `tests/performance/message-store.bench.ts`
+    → lewat `MemoryMessageStore`/accessor, di commit refactor murni (D5).
+14. **Ketersediaan saat migrasi:** AC event-loop lag p99 < 100 ms dan latensi startup instance lain
+    tidak terblokir selama migrasi file ±150 MB.
+15. **Tulis DB gagal** (disk penuh, I/O; eng D3): `put` menangkap error → simpan ke cache saja (dedup
+    pakai cache), `message` tetap di-emit, log rate-limited, `error` sekali per episode, `put`
+    berikutnya coba DB lagi. Pesan gagal juga masuk **antrean retry ter-pin** (eng D9; tidak di-evict, maks
+    10.000/instance, lewat batas buang tertua + log), dedup memeriksa antrean, flush saat DB pulih.
+    Test: DB gagal → `message` ter-emit tepat sekali; evict + re-delivery → tidak emit ulang; pulih → ada setelah restart.
+15a. **Kode error tetap** (eng D11): `MESSAGE_STORE_WRITE_FAILED` (tulis gagal), `MESSAGE_STORE_UNAVAILABLE`
+    (gagal buka); miaw-api log `code` terstruktur. Alert sisa disk host: maxchat-id/infra#12.
+16a. **Migrasi bersamaan maks 2 se-proses** (eng D8): semaphore di miaw-core; instance lain menunggu di
+    `connect`. Test: 3 instance → paling banyak 2 aktif.
+16. **Hangatkan cache dari SQLite sebelum `makeWASocket`** (O5): ≤`maxMessagesPerChat` terbaru per chat,
+    total ≤`maxStoredMessages`; test restart tanpa history sync.
+17. **`getStoredMessage` mengembalikan salinan** (O6); test mutasi di kedua mode.
+18. **miaw-api**: `messageRetentionDays` efektif di keempat schema respons instance (O7).
 
 ## Impact Analysis
 
-- Semua pemanggil `messagesStore` (±28) — getChatMessages, Load Older (#6), edit/delete/react,
-  quote lookup, poll vote decrypt, Baileys `getMessage` (retry receipt), LID resolution.
+- `MiawClient.ts`: 21 titik di tabel atas. Tidak ada perubahan sync→async.
+- API publik core: **tambah** `getStoredMessage`, `setMessageRetentionDays`, `RuntimeOptions.messageRetentionDays`,
+  opsi `getChatMessages(jid, {limit, before})` + `nextCursor`, opsi `messageStore`/`messageRetentionDays`,
+  `MessageStoreUnavailableError`. Tidak ada yang dihapus. Export tipe di `src/types/index.ts`.
+- Core CLI: `cli/commands/media.ts:33` → `getStoredMessage`.
+- Test existing: lihat Remediasi butir 13.
 - Persistence #8/#11 dan throttle #15: dimatikan saat `sqlite`, tetap jalan saat `memory`.
+- miaw-api: `InstanceManager` (create, update, env, runtime), `types/index.ts`, `routes/instances.ts` PATCH,
+  `schemas/index.ts` (create + update), `routes/messaging.ts:33`, `routes/v2/messaging-mutations.ts:72`,
+  `routes/v2/messaging-send.ts:62`, `routes/v2/session.ts:185-248`; paging di `basic-gets.ts:296` dan
+  `v2/chats.ts:130`.
 - miaw-api quote fallback #15: tetap ada untuk pesan di luar retensi.
-- Reconnect PR #14: DB tidak dibuka dua kali saat reconnect cepat.
-- Multi-instance di satu proses: jumlah file handle + cache total = N × cache_size.
+- Reconnect PR #14: `open()` idempoten per instance (handle sudah terbuka → dipakai ulang); close
+  hanya di `dispose`/`disconnect` final/`invalidateSessionData`.
+- Multi-instance di satu proses: N file handle + N × `cache_size` + N × hot cache #15.
+- `@types/node` `^20` → `^22` (devDependency).
 
 ## Test strategy
 
 - Unit `SqliteMessageStore` dengan DB di tmp dir: CRUD, urutan, paging, prune, destroy.
 - Kontrak bersama: satu suite dijalankan ke kedua implementasi store.
-- Migrasi: fixture JSON kecil + sintetis besar (heap puncak diukur).
+- Migrasi: fixture JSON kecil + `.untrimmed` + sintetis besar (heap puncak + event-loop lag diukur);
+  union dua file, impor ulang setelah file berubah, gagal di tengah → DB kosong.
+- Paging: cursor stabil untuk banyak pesan di detik yang sama; id kosong tidak hilang.
+- Lifecycle: buka di folder belum ada; Node lama → constructor throw; DB korup → tidak reconnect;
+  clearSession saat update masuk; retensi langsung terlihat di cache.
 - Crash safety: kill child process saat menulis → buka lagi tanpa error.
 - Soak lokal: banjir pesan grup 1 jam, RSS stabil.
-- Regresi: suite #15 tetap hijau dengan `MESSAGE_STORE=memory`.
+- Regresi (eng D5): baseline 7 suite #15 (message-store, -limits, -persistence, load-older, history-sync,
+  clear-session, chat-management) hijau dicatat; T5 = commit refactor murni, `expect` tidak berubah,
+  hanya jalur akses; D4 di commit sendiri; suite hijau sebelum T6.
+- Detail test per file + value card: [plan-review.md](plan-review.md) Section 3.
 
 ## Deploy
 
 dev-mis dengan `MESSAGE_STORE=sqlite` → QA AC #16 → PROD dengan flag off dulu, lalu on per
-persetujuan lead. Rollback = flag `memory` (file `.migrated` masih ada untuk rollback data).
+persetujuan lead. Rollback = flag `memory` (memuat `messages.json` saat migrasi; pesan setelahnya
+hanya di DB — lihat Remediasi butir 7).
 
 ## Decisions log
 
@@ -68,7 +259,7 @@ persetujuan lead. Rollback = flag `memory` (file `.migrated` masih ada untuk rol
 |---|---|---|
 | 2026-12-04 | SQLite dikerjakan di issue baru (#16), bukan di #15 | #15 menghentikan crash PROD dan sudah selesai; "pindah ke DB" ada di Out scope #15 |
 | 2026-12-04 | Batas berpindah ke retensi umur, bukan tanpa batas | Nomor ramai ±75–100 MB/hari → ±30 GB/tahun/nomor; disk penuh juga mematikan semua nomor |
-| 2026-12-04 | Satu `messages.db` per instance, WAL | Isolasi tenant, hapus instance = hapus folder, korupsi terlokalisasi |
+| 2026-12-04 | Satu `messages.db` per instance, WAL | Isolasi tenant, logout/clearSession = hapus folder, korupsi terlokalisasi |
 | 2026-12-04 | Store #15 jadi hot cache, SQLite sumber kebenaran | Mempertahankan kerja #15; API publik tidak berubah |
 | 2026-12-04 | Flag `MESSAGE_STORE=memory\|sqlite`, default `memory` | Rollback cukup ganti env |
 | 2026-12-04 | Payload blob proto, thumbnail tidak disimpan | Lebih kecil dari JSON; mengikuti #15 |
@@ -78,3 +269,17 @@ persetujuan lead. Rollback = flag `memory` (file `.migrated` masih ada untuk rol
 | 2026-12-04 | Driver `node:sqlite`, `engines.node >=22.13` | dev-mis v22.21.0; PROD diasumsikan Node 22 (cek ulang saat deploy); tanpa native build, tanpa flag sejak 22.13 |
 | 2026-12-04 | Retensi default 90 hari, bisa diatur (`messageRetentionDays` / `MESSAGE_RETENTION_DAYS`, `0` = off) | Permintaan user: retensi bisa di-set |
 | 2026-12-04 | Retensi per instance + bisa diubah lewat `PATCH /instances/:id` tanpa reconnect | Permintaan user; tiap tenant bisa beda kebutuhan |
+| 2026-12-04 | `MessageStore` sinkron, tanpa konversi async | `node:sqlite` sinkron; Baileys `getMessage` tidak dipakai |
+| 2026-12-04 | Tambah `getStoredMessage(id, chatJid?)`, miaw-api pindah ke situ | Lookup quote/edit/delete/react di miaw-api memuat seluruh chat per request |
+| 2026-12-04 | Dedup `put` ke DB (`ON CONFLICT`), bukan ke cache | Cegah `message` ganda untuk pesan yang sudah keluar cache |
+| 2026-12-04 | `node:sqlite` lazy, `engines` core tetap `>=18`, `@types/node ^22` | Mode memory tak butuh Node 22; warning hanya muncul di mode sqlite Node 22 |
+| 2026-12-04 | ~~Usulan: `getChatMessages` di sqlite default 500 terbaru~~ → tanpa opsi = isi cache di dua mode, paging cursor `(ts,seq)` | pi-review: flag tidak boleh ubah semantik; ts hanya detik. Dipilih user |
+| 2026-12-04 | ~~Payload blob proto~~ → JSON compact per baris | Dipilih user; round-trip sudah dites di #15, protobuf jadi optimasi terpisah |
+| 2026-12-04 | Retensi juga lewat v2 runtime options, persist via `InstanceManager` | Dipilih user; konsisten dengan opsi runtime lain |
+| 2026-12-04 | PK surrogate `seq` + unique parsial `(chat_jid,id)` | Id kosong tetap di-append seperti sekarang |
+| 2026-12-04 | Migrasi = union `messages.json`+`.untrimmed`, file asli tidak di-rename | Dua file bisa berisi pesan berbeda; loader memory hanya baca `messages.json` |
+| 2026-12-04 | Cek Node di constructor; error buka DB tidak di-reconnect | Hindari reconnect tanpa akhir untuk error konfigurasi |
+| 2026-12-04 | `deleteInstance` tetap mempertahankan sesi + DB | Perilaku sekarang; hapus file hanya di logout/clearSession |
+| 2026-12-04 | Isi celah history otomatis setelah mati listrik: tidak dicatat/dibangun (D12) | Kasus langka, data ada di Mongo, Load Older massal berisiko rate limit |
+| 2026-12-04 | `plan-review.md` dipecah: Section 1–4 + R1–R7 ke `plan-review-1.md` | Batas 500 baris markdown; report gstack tetap section terakhir `plan-review.md` |
+| 2026-12-04 | Jest wajib serial (`--runInBand` di script test, commit `4d26620`) | Permintaan user: test harus dijalankan serial |
