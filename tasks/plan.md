@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. Belum ada kode; berikutnya T5.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`); berikutnya T7.
 
 ## Goal
 
@@ -282,4 +282,6 @@ hanya di DB — lihat Remediasi butir 7).
 | 2026-12-04 | `deleteInstance` tetap mempertahankan sesi + DB | Perilaku sekarang; hapus file hanya di logout/clearSession |
 | 2026-12-04 | Isi celah history otomatis setelah mati listrik: tidak dicatat/dibangun (D12) | Kasus langka, data ada di Mongo, Load Older massal berisiko rate limit |
 | 2026-12-04 | `plan-review.md` dipecah: Section 1–4 + R1–R7 ke `plan-review-1.md` | Batas 500 baris markdown; report gstack tetap section terakhir `plan-review.md` |
+| 2026-12-04 | Interface T5 hanya berisi metode yang dipakai sekarang (+`clear()`); `transaction`/`prune`/`close`/`destroy` dan opsi `list` ditambah di T6/T7 | Tanpa implementasi sqlite, semantik no-op-setelah-destroy belum bisa dites; memory store dipakai ulang setelah clearSession |
 | 2026-12-04 | Jest wajib serial (`--runInBand` di script test, commit `4d26620`) | Permintaan user: test harus dijalankan serial |
+| 2026-12-04 | T6: `prune` ditunda ke T8, opsi `list` paging ke T7; `update` yang gagal ditulis tidak diantre; `onError` maks 2× per episode (gagal + mulai buang) | Antrean D9 hanya untuk `put`; antre update akan kalah dedup dari baris non-placeholder |

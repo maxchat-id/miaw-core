@@ -4,57 +4,76 @@ Issue: https://github.com/maxchat-id/miaw-core/issues/16 (label enhancement, ass
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 
-## 1. Yang baru selesai (sesi 2026-12-04, ke-5) — T4 selesai
+## 1. Yang baru selesai (sesi 2026-12-04, ke-7) — T6 selesai, commit `fc99e89`
 
-- **D12** dijawab: Skip (isi celah history otomatis setelah mati listrik tidak dicatat/dibangun). Dicatat di R11 + Decisions log.
-- **Eng review selesai**: Approval readiness PASS (R1–R11 = D1–D12 approved), reality rows 7/7
-  (`PLAN_REALITY verdict=complete`, 1 unverified: Node PROD), Required outputs + `## GSTACK REVIEW REPORT`
-  ditulis. Log: `gstack-review-log` plan-eng-review `issues_open` (31 temuan terpetakan, 0 unresolved,
-  0 critical gap), decision log, telemetry `gstack-skill-end` success.
-- **Implementation Tasks T1–T9** di plan-review.md (juga `gstack-tasks add --phase eng-review`, 9 task).
-- Test plan artifact diperbarui (D8–D10, R3 tidak lagi pending):
-  `~/.gstack/projects/maxchat-id-miaw-core/xan-feat-16-sqlite-message-store-eng-review-test-plan-20261204-151117.md`.
-- Navigasi: user pilih **implementasi di sesi baru**. Model implementasi rekomendasi gstack: claude-opus-5-5.
+- `src/utils/sqlite-message-store.ts` (baru): `SqliteMessageStore` — `node:sqlite` lazy via
+  `process.getBuiltinModule` (dist dicek: tidak ada import statis), `isSqliteSupported()` (≥22.13, untuk cek
+  constructor `MiawClient` di T7), skema v1 (`seq` PK, unique parsial `(chat_jid,id) WHERE id<>''`, index
+  `(chat_jid,ts,seq)`,`(id)`,`(ts)`, `chat_counts(total,visible)` + 3 trigger, `meta`), pragma
+  `auto_vacuum=INCREMENTAL`, WAL, NORMAL, `mmap_size=0`, `cache_size` opsional. Hot cache = `MemoryMessageStore`.
+  Dedup ke DB (SELECT placeholder lalu INSERT/UPDATE). Tulis gagal → cache + antrean `pending` ter-pin
+  (maks 10.000, buang tertua), dedup cek antrean, flush di `put` berikutnya; `onError` sekali saat gagal +
+  sekali saat mulai membuang, reset saat tulis sukses. Gagal di dalam `transaction` → rollback, tulisan
+  transaksi masuk `pending`, sisa `fn` jalan autocommit. `close()` coba flush lalu tutup; `destroy()` hapus
+  `messages.db{,-wal,-shm}`; setelahnya semua metode no-op, `open()` boleh lagi.
+- `message-store.ts`: interface + `transaction`/`close`/`destroy` (`clear` keluar dari interface, tetap di
+  `MemoryMessageStore`); `MessageStoreError` (`code`) + `MessageStoreUnavailableError`.
+- `memory-message-store.ts`: `transaction` = `fn()`, `close`/`destroy` = `clear` + `put` → `"duplicate"`.
+- Test: `tests/unit/message-store-contract.test.ts` (12 kasus × 2 impl), `tests/unit/sqlite-message-store.test.ts`
+  (15: restart, dedup DB setelah evict, `chat_counts` = GROUP BY, pragma/index, DB korup →
+  `MESSAGE_STORE_UNAVAILABLE`, destroy hapus file, disk penuh via `PRAGMA max_page_count`: emit sekali,
+  dedup antrean setelah evict, pulih → ada setelah restart, batas antrean, transaksi gagal/throw).
+- `@types/node` → `^22.20.7` (pnpm).
+- Bukti: `tests/unit` 30 suite / 548 test hijau, `npm run build` + `npm run lint` bersih.
 
-## 2. File berubah
+## 2. File berubah (commit `fc99e89`)
 
-- `tasks/plan-review.md` — dipecah (batas 500 baris): header, scope, outside voice pass 2, R8–R11, readiness,
-  reality rows, Required outputs, report (422 baris). `tasks/plan-review-1.md` — **baru**: Scope Challenge findings, Section 1–4, R1–R7.
-- `tasks/plan.md` — Status (T4 selesai), Decisions log + D12.
-- `tasks/todo.md` — T4 dicentang; T5/T6/T7/T9/T10 diperbarui sesuai keputusan (T9: file asli tidak di-rename).
-- `package.json` — `jest --runInBand` (test wajib serial) di-commit `4d26620`.
-- Trio + plan-review*.md di-commit di akhir sesi (`docs(tasks): finish #16 eng review`).
+- `src/utils/sqlite-message-store.ts` — baru: store SQLite + hot cache + antrean pending.
+- `src/utils/message-store.ts` — interface + `transaction/close/destroy`, kelas error berkode.
+- `src/utils/memory-message-store.ts` — implementasi metode interface baru (no-op setelah close).
+- `tests/unit/message-store-contract.test.ts` — suite kontrak dijalankan ke dua impl.
+- `tests/unit/sqlite-message-store.test.ts` — perilaku khusus sqlite (restart, counts, disk penuh).
+- `package.json`, `pnpm-lock.yaml` — `@types/node ^22.20.7` untuk tipe `node:sqlite`.
+- `tasks/{HANDOFF,plan,todo}.md` — status T6, keputusan, next T7.
 
 ## 3. Keputusan
 
-Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12.
+Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12. Baru sesi ini: lihat
+Decisions log baris 2026-12-04 terakhir (prune→T8, paging→T7, `update` gagal tidak diantre).
 
 ## 4. Setengah jalan / masalah diketahui
 
-- Body/AC issue #16 masih menyebut blob proto, rename `.migrated`, hapus DB saat `DELETE /instances/:id` —
-  ditimpa keputusan; sinkronkan di T13 (review task T9).
+- Interface belum punya `prune` (T8) dan opsi `list(chat,{limit,before})` + `nextCursor` (T7, butuh `seq`
+  di memory store). Field `MiawClient.messageStore` masih `MemoryMessageStore` (`src/client/MiawClient.ts:261`,
+  dibuat `:335`) dan `invalidateSessionData` masih `clear()` (`:4192`) → ganti ke `destroy()` + store baru di T7.
+- `MessageStoreError`/`MessageStoreUnavailableError`/`isSqliteSupported` belum di-export dari `src/index.ts` (T7).
+- Cache sqlite belum dihangatkan saat open (O5, T7): setelah restart `list()` kosong sampai ada pesan baru.
+- `update()` yang gagal ditulis hanya ter-report, tidak diantre (`src/utils/sqlite-message-store.ts:288-289`); hilang saat restart.
+- `npm test` ikut menjalankan `tests/integration` (butuh koneksi WA nyata). Untuk unit pakai
+  `npx jest --runInBand tests/unit`.
+- Body/AC issue #16 masih menyebut blob proto, rename `.migrated`, hapus DB saat `DELETE /instances/:id` → T13.
 - Masalah lama tetap: Node PROD belum diverifikasi (sebelum T16); checkout miaw-api `fix/core-8-message-store-shutdown`;
   PR #15 belum dibuka; PR #14 masih open.
 
-## 5. Next task: T5 — commit refactor murni `MessageStore` + `MemoryMessageStore` (D5)
+## 5. Next task: T7 — wire `MiawClient` lewat interface + flag
 
 Langkah pertama:
-1. Catat baseline hijau 7 suite #15: `npx jest tests/unit/{message-store,message-store-limits,message-store-persistence,load-older,history-sync,clear-session,chat-management}.test.ts`
-   (dengan `NODE_OPTIONS='--experimental-vm-modules'`, `--runInBand`).
-2. Buat interface `MessageStore` (tabel di plan.md "Interface `MessageStore`") + `MemoryMessageStore` di `src/utils/`,
-   pindahkan logika #15 dari `src/client/MiawClient.ts:4103-4250` (storeMessage/trim/hold/`replaceMessageBucket`,
-   `messageIdIndex`, `storedMessageCount`); `MiawClient` pakai field `messageStore`.
-3. Ubah 9 file test yang menyentuh field privat (plan.md Remediasi 13) ke store/accessor tanpa mengubah `expect`.
+1. Opsi `messageStore: "memory"|"sqlite"` (miaw-api env `MESSAGE_STORE`); constructor throw bila sqlite dan
+   `!isSqliteSupported()`; `connect` → `open()`, `MessageStoreUnavailableError` → `disconnected` + `error`, tanpa
+   `scheduleReconnect` (Remediasi 6); `onError` → log `code` + emit `error`.
+2. Field `messageStore: MessageStore`; checkpoint JSON hanya saat memory; history sync dibungkus `transaction()`;
+   `invalidateSessionData` → `destroy()` sebelum `clearSession()`.
+3. Paging `list(chat,{limit,before})` + `nextCursor` (D10, `seq` di memory), `getStoredMessage` salinan (O6),
+   warm cache (O5), CLI `--limit` + `media.ts:33`. Export tipe/error di `src/types`/`src/index.ts`.
 
-Acceptance: 7 suite + full `npm test` hijau, `npm run build` + `npm run lint` bersih → commit. Lalu commit terpisah D4 `newest/oldest` (ts,seq).
+Acceptance: test lifecycle/paging/getStoredMessage di kedua mode, `tests/unit` hijau, build + lint bersih.
 
 ## 6. Perintah test
 
 ```bash
 # miaw-core
 npm run build
-npm test                                        # semua unit
-npx jest tests/unit/message-store-limits.test.ts tests/unit/message-store-persistence.test.ts  # (pakai NODE_OPTIONS='--experimental-vm-modules')
+NODE_OPTIONS='--experimental-vm-modules' npx jest --runInBand tests/unit   # semua unit (npm test ikut integrasi)
 npm run lint
 
 # miaw-api (../miaw-api, branch fix/bound-message-store)
