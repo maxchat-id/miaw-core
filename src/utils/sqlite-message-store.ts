@@ -49,6 +49,8 @@ export const SQLITE_MIN_NODE_VERSION = "22.13.0";
 export const MESSAGES_DB_FILE = "messages.db";
 const SCHEMA_VERSION = 1;
 const DEFAULT_MAX_PENDING_WRITES = 10_000;
+/** Rows one prune statement deletes, so a big prune never blocks for long. */
+const PRUNE_CHUNK = 5000;
 
 export interface SqliteMessageStoreOptions {
   /** Folder of the instance; the database is `messages.db` in it */
@@ -161,6 +163,9 @@ function prepareStatements(db: DatabaseSync) {
        ) kept ON m.seq = kept.seq
        ORDER BY kept.ts, kept.seq`
     ),
+    prune: db.prepare(
+      "DELETE FROM messages WHERE seq IN (SELECT seq FROM messages WHERE ts < ? LIMIT ?)"
+    ),
     counts: db.prepare("SELECT chat_jid, visible FROM chat_counts"),
     stats: db.prepare("SELECT count(*) AS chats, total(total) AS messages FROM chat_counts"),
   };
@@ -183,6 +188,8 @@ export class SqliteMessageStore implements MessageStore {
   private transactionWrites: MiawMessage[] | undefined;
   private failing = false;
   private droppingReported = false;
+  // Set while messages.json is imported (T9): retention waits for it.
+  private migrating = false;
 
   constructor(private readonly options: SqliteMessageStoreOptions) {
     this.file = path.join(options.dir, MESSAGES_DB_FILE);
@@ -384,6 +391,38 @@ export class SqliteMessageStore implements MessageStore {
     if (!this.statements) return { chats: 0, messages: 0 };
     const row = this.statements.stats.get() as { chats: number; messages: number };
     return { chats: Number(row.chats), messages: Number(row.messages) + this.pending.size };
+  }
+
+  /**
+   * Delete in chunks of PRUNE_CHUNK, yielding to the event loop between
+   * them, then give the freed pages back to the file. The cache and the
+   * pending writes are pruned at once, so no read returns what is going.
+   * Stops when the store closes; a failure is reported, not thrown.
+   */
+  async prune(before: number): Promise<number> {
+    const statements = this.statements;
+    if (!statements || this.migrating) return 0;
+
+    // Synchronous: the first chunk is deleted before prune() returns.
+    void this.cache.prune(before);
+    for (const [key, message] of this.pending) {
+      if (timestampOf(message) < before) this.pending.delete(key);
+    }
+
+    let pruned = 0;
+    try {
+      for (;;) {
+        const { changes } = statements.prune.run(before, PRUNE_CHUNK);
+        pruned += Number(changes);
+        if (Number(changes) < PRUNE_CHUNK) break;
+        await new Promise((resolve) => setImmediate(resolve));
+        if (this.statements !== statements) return pruned;
+      }
+      this.db?.exec("PRAGMA incremental_vacuum");
+    } catch (error) {
+      this.reportFailure(error);
+    }
+    return pruned;
   }
 
   /**

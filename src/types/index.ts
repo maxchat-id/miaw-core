@@ -104,6 +104,13 @@ export interface MiawClientOptions {
   messageStore?: "memory" | "sqlite";
 
   /**
+   * Days a message stays in the `sqlite` store (default: 90); `0` keeps
+   * every message. Older ones are deleted once the store opens and every
+   * hour after. The `memory` store ignores it.
+   */
+  messageRetentionDays?: number;
+
+  /**
    * Browser identity tuple sent to WhatsApp: [os, browserName, version].
    * Default: Baileys' Browsers.macOS("Chrome").
    *
@@ -460,6 +467,8 @@ export interface RuntimeOptions {
   maxReconnectAttempts: number;
   /** Base delay in ms; the backoff doubles it per attempt. */
   reconnectDelay: number;
+  /** Days a message stays in the `sqlite` store; `0` keeps every message. */
+  messageRetentionDays: number;
 }
 
 export type MediaSource =

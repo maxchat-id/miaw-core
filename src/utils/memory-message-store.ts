@@ -257,6 +257,29 @@ export class MemoryMessageStore implements MessageStore {
     this.trimHolds.clear();
   }
 
+  /**
+   * Retention for the cache of the sqlite store; the client does not prune
+   * the memory store itself, which is kept to its count limits.
+   */
+  prune(before: number): Promise<number> {
+    let pruned = 0;
+    for (const [jid, bucket] of this.chats) {
+      const left = bucket.filter((message) => timestampOf(message) >= before);
+      if (left.length === bucket.length) continue;
+      pruned += bucket.length - left.length;
+      if (left.length > 0) {
+        this.replaceBucket(jid, left);
+      } else {
+        this.count -= bucket.length;
+        this.chats.delete(jid);
+        this.idIndex.delete(jid);
+      }
+    }
+    // The count can be below the total after trimTo().
+    this.count = Math.max(0, this.count);
+    return Promise.resolve(pruned);
+  }
+
   transaction<T>(fn: () => T): T {
     return fn();
   }

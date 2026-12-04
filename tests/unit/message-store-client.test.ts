@@ -53,6 +53,8 @@ function makeClient(kind: "memory" | "sqlite", options: Record<string, unknown> 
     sessionPath,
     messageStore: kind,
     autoReconnect: false,
+    // The test messages are from 1970: only the retention tests prune them.
+    messageRetentionDays: 0,
     ...options,
   });
   jest.spyOn(client, "saveMessagesToFile").mockImplementation(() => {});
@@ -80,7 +82,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const client of clients) client.messageStore.close();
+  for (const client of clients) {
+    clearInterval(client.messageRetentionTimer);
+    client.messageStore.close();
+  }
   rmSync(sessionPath, { recursive: true, force: true });
   jest.restoreAllMocks();
 });
@@ -253,5 +258,89 @@ describe.each(["memory", "sqlite"] as const)("on the %s store", (kind) => {
     expect(client.storeMessage(message("m2"))).toBe("inserted");
     expect(client.getStoredMessage("m2")?.id).toBe("m2");
     expect(client.getStoredMessage("m1")).toBeUndefined();
+  });
+});
+
+describe("message retention", () => {
+  const DAY = 86_400;
+  const now = () => Math.floor(Date.now() / 1000);
+
+  it("defaults to 90 days, and to 90 for a value that is not a whole number of days", () => {
+    for (const value of [undefined, -1, 1.5, Number.NaN]) {
+      const client: any = new MiawClient({ instanceId: INSTANCE_ID, sessionPath, messageRetentionDays: value });
+      expect(client.getRuntimeOptions().messageRetentionDays).toBe(90);
+    }
+  });
+
+  it("prunes the sqlite store once it is opened, then every hour without holding the process", async () => {
+    const first = makeClient("sqlite");
+    await start(first);
+    first.storeMessage(message("old", { timestamp: now() - 31 * DAY }));
+    first.storeMessage(message("new", { timestamp: now() - 29 * DAY }));
+    first.messageStore.close();
+
+    const second = makeClient("sqlite", { messageRetentionDays: 30 });
+    await start(second);
+    await second.messageRetentionRun;
+
+    expect(second.getStoredMessage("old")).toBeUndefined();
+    expect(second.getStoredMessage("new")?.id).toBe("new");
+    expect(second.getMessageCounts()).toEqual(new Map([[CHAT_A, 1]]));
+    expect(second.messageRetentionTimer.hasRef()).toBe(false);
+  });
+
+  it("prunes at once with a new retention, and not at all with 0", async () => {
+    const client = makeClient("sqlite");
+    await start(client);
+    client.storeMessage(message("old", { timestamp: now() - 10 * DAY }));
+    client.storeMessage(message("new", { timestamp: now() - DAY }));
+
+    await client.setMessageRetentionDays(0);
+    expect(client.getMessageCounts().get(CHAT_A)).toBe(2);
+
+    await client.setMessageRetentionDays(5);
+    expect(client.getRuntimeOptions().messageRetentionDays).toBe(5);
+    expect(client.getStoredMessage("old")).toBeUndefined();
+    expect((await client.getChatMessages(CHAT_A, { limit: 10 })).messages.map((m: any) => m.id)).toEqual(["new"]);
+    expect(client.getMessageCounts().get(CHAT_A)).toBe(1);
+  });
+
+  it("is set through setRuntimeOptions too", async () => {
+    const client = makeClient("sqlite");
+    await start(client);
+    client.storeMessage(message("old", { timestamp: now() - 10 * DAY }));
+
+    expect(client.setRuntimeOptions({ messageRetentionDays: 5 }).messageRetentionDays).toBe(5);
+    await client.messageRetentionRun;
+    expect(client.getStoredMessage("old")).toBeUndefined();
+  });
+
+  it("refuses a retention that is not a whole number of days", () => {
+    const client = makeClient("sqlite");
+    for (const value of [-1, 1.5, Number.NaN, Infinity]) {
+      expect(() => client.setMessageRetentionDays(value)).toThrow(RangeError);
+      expect(() => client.setRuntimeOptions({ messageRetentionDays: value })).toThrow(RangeError);
+    }
+    expect(client.getRuntimeOptions().messageRetentionDays).toBe(0);
+  });
+
+  it("leaves the memory store to its count limits", async () => {
+    const client = makeClient("memory");
+    await start(client);
+    client.storeMessage(message("old", { timestamp: now() - 10 * DAY }));
+
+    await client.setMessageRetentionDays(5);
+
+    expect(client.getStoredMessage("old")?.id).toBe("old");
+    expect(client.messageRetentionTimer).toBeNull();
+  });
+
+  it("stops the hourly prune on dispose", async () => {
+    const client = makeClient("sqlite");
+    await start(client);
+
+    await client.dispose();
+
+    expect(client.messageRetentionTimer).toBeNull();
   });
 });

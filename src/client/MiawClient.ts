@@ -278,6 +278,9 @@ export class MiawClient extends EventEmitter {
   // When the timer last started a checkpoint; 0 after one that failed.
   private messageCheckpointStartedAt = 0;
   private persistenceEpoch = 0;
+  private messageRetentionTimer: NodeJS.Timeout | null = null;
+  // Settles when the latest retention prune is done; prunes run one at a time.
+  private messageRetentionRun: Promise<void> = Promise.resolve();
   private messageIngestionGeneration = 0;
   private activeMessageUpserts = new Set<Promise<void>>();
   // Settles when the latest message upsert is done; the next one waits on it so
@@ -333,6 +336,10 @@ export class MiawClient extends EventEmitter {
       ),
       storeMessageThumbnails: options.storeMessageThumbnails === true,
       messageStore: options.messageStore === "sqlite" ? "sqlite" : "memory",
+      messageRetentionDays: MiawClient.messageLimit(
+        options.messageRetentionDays,
+        CACHE_CONFIG.MESSAGE_RETENTION_DAYS
+      ),
       proxy: options.proxy,
       agent: options.agent,
       fetchAgent: options.fetchAgent,
@@ -378,6 +385,48 @@ export class MiawClient extends EventEmitter {
         if (this.listenerCount("error") > 0) this.emit("error", error);
       },
     });
+  }
+
+  /** Prune the sqlite store now and every hour after, unless already running. */
+  private startMessageRetention(): void {
+    void this.runMessageRetention();
+    if (this.messageRetentionTimer) return;
+    this.messageRetentionTimer = setInterval(
+      () => void this.runMessageRetention(),
+      TIMEOUTS.MESSAGE_RETENTION_INTERVAL
+    );
+    this.messageRetentionTimer.unref();
+  }
+
+  /** Delete what is older than `messageRetentionDays` from the sqlite store. */
+  private runMessageRetention(): Promise<void> {
+    const prune = async (): Promise<void> => {
+      const days = this.options.messageRetentionDays;
+      if (!(this.messageStore instanceof SqliteMessageStore) || days <= 0) return;
+      const before = Math.floor(Date.now() / 1000) - days * 86_400;
+      const pruned = await this.messageStore.prune(before);
+      if (pruned > 0) {
+        this.logger.debug(`[message-store] Pruned ${pruned} messages older than ${days} days`);
+      }
+    };
+    this.messageRetentionRun = this.messageRetentionRun.then(prune).catch((error) => {
+      this.logger.warn("Failed to prune the message store:", error);
+    });
+    return this.messageRetentionRun;
+  }
+
+  /**
+   * Change how many days messages stay in the `sqlite` store; `0` keeps
+   * every message. Prunes at once with the new value.
+   * @throws RangeError when `days` is not a whole number >= 0
+   * @returns Settles when that prune is done
+   */
+  setMessageRetentionDays(days: number): Promise<void> {
+    if (!Number.isInteger(days) || days < 0) {
+      throw new RangeError(`messageRetentionDays must be a whole number >= 0, got ${days}`);
+    }
+    this.options.messageRetentionDays = days;
+    return this.runMessageRetention();
   }
 
   /** The store when it is the in-memory one, which is checkpointed to `messages.json`. */
@@ -437,6 +486,7 @@ export class MiawClient extends EventEmitter {
       this.loadChatsFromFile();
       if (this.messageStore instanceof SqliteMessageStore) {
         this.messageStore.open();
+        this.startMessageRetention();
       } else {
         this.loadMessagesFromFile();
       }
@@ -1933,6 +1983,10 @@ export class MiawClient extends EventEmitter {
   }
 
   private async performDispose(): Promise<void> {
+    if (this.messageRetentionTimer) {
+      clearInterval(this.messageRetentionTimer);
+      this.messageRetentionTimer = null;
+    }
     const persistence = this.quiesceMessagePersistence();
     const socket = this.socket;
     if (socket) this.removeSocketEvents();
@@ -8413,6 +8467,7 @@ export class MiawClient extends EventEmitter {
       autoReconnect: this.options.autoReconnect,
       maxReconnectAttempts: this.options.maxReconnectAttempts,
       reconnectDelay: this.options.reconnectDelay,
+      messageRetentionDays: this.options.messageRetentionDays,
     };
   }
 
@@ -8424,9 +8479,14 @@ export class MiawClient extends EventEmitter {
    * routed through enableDebug()/disableDebug() so the logger, the socket
    * logger and the libsignal console filter stay in step.
    *
+   * @throws RangeError when `messageRetentionDays` is not a whole number >= 0;
+   *   nothing is changed then.
    * @returns The full set of runtime options after the change.
    */
   setRuntimeOptions(patch: Partial<RuntimeOptions>): RuntimeOptions {
+    if (patch.messageRetentionDays !== undefined) {
+      void this.setMessageRetentionDays(patch.messageRetentionDays);
+    }
     if (patch.autoReconnect !== undefined) {
       this.options.autoReconnect = patch.autoReconnect;
     }

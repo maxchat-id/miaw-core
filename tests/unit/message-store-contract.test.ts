@@ -214,7 +214,28 @@ describe.each(implementations)("MessageStore contract: %s", (_name, make) => {
     expect(() => store.page(CHAT_A, { limit: 1, before: "not a cursor" })).toThrow(RangeError);
   });
 
-  it.each(["close", "destroy"] as const)("stores and returns nothing after %s", (method) => {
+  it("forgets everything older than the prune cutoff, at once in every read", async () => {
+    store.put(message("old", { timestamp: 1000 }));
+    store.put(placeholder("old-p", { timestamp: 1500 }));
+    store.put(message("edge", { timestamp: 2000 }));
+    store.put(message("new", { timestamp: 3000 }));
+    store.put(message("b-old", { from: CHAT_B, timestamp: 1000 }));
+
+    expect(await store.prune(2000)).toBe(3);
+
+    expect(store.get(CHAT_A, "old")).toBeUndefined();
+    expect(store.findMessages({ id: "b-old" })).toEqual([]);
+    expect(store.list(CHAT_A).map((m) => m.id)).toEqual(["edge", "new"]);
+    expect(store.page(CHAT_A, { limit: 10 }).messages.map((m) => m.id)).toEqual(["edge", "new"]);
+    expect(store.oldest(CHAT_A)?.id).toBe("edge");
+    expect(store.newest(CHAT_B)).toBeUndefined();
+    expect(store.counts()).toEqual(new Map([[CHAT_A, 2]]));
+    expect(store.stats()).toEqual({ chats: 1, messages: 2 });
+    // A pruned id can be stored again.
+    expect(store.put(message("old", { timestamp: 1000 }))).toBe("inserted");
+  });
+
+  it.each(["close", "destroy"] as const)("stores and returns nothing after %s", async (method) => {
     store.put(message("m1"));
     store[method]();
 
@@ -229,6 +250,7 @@ describe.each(implementations)("MessageStore contract: %s", (_name, make) => {
     expect(store.counts()).toEqual(new Map());
     expect(store.stats()).toEqual({ chats: 0, messages: 0 });
     expect(store.transaction(() => 1)).toBe(1);
+    await expect(store.prune(Number.MAX_SAFE_INTEGER)).resolves.toBe(0);
     expect(() => store.close()).not.toThrow();
   });
 });

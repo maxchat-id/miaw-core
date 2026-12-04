@@ -240,6 +240,94 @@ describe("SqliteMessageStore", () => {
     expect(store.stats()).toEqual({ chats: 2, messages: 4 });
   });
 
+  describe("prune", () => {
+    it("deletes in chunks past the chunk size and keeps chat_counts equal to counting the table", async () => {
+      const store = open();
+      store.transaction(() => {
+        for (let i = 0; i < 5003; i++) store.put(message(`old${i}`, { timestamp: 1000 + (i % 7) }));
+      });
+      store.put(message("new", { timestamp: 5000 }));
+      store.put(placeholder("p-new", { from: CHAT_B, timestamp: 5000 }));
+      store.put(placeholder("p-old", { from: CHAT_B, timestamp: 1000 }));
+
+      expect(await store.prune(2000)).toBe(5004);
+
+      const grouped = dbOf(store)
+        .prepare(
+          "SELECT chat_jid, count(*) AS total, sum(1 - placeholder) AS visible FROM messages GROUP BY chat_jid ORDER BY chat_jid"
+        )
+        .all();
+      const counted = dbOf(store)
+        .prepare("SELECT chat_jid, total, visible FROM chat_counts ORDER BY chat_jid")
+        .all();
+      expect(counted).toEqual(grouped);
+      expect(store.counts()).toEqual(new Map([[CHAT_A, 1], [CHAT_B, 0]]));
+    });
+
+    it("gives the freed pages back to the file", async () => {
+      const store = open();
+      store.transaction(() => {
+        for (let i = 0; i < 50; i++) store.put(bulky(`m${i}`));
+      });
+      const pages = () =>
+        (dbOf(store).prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
+      const before = pages();
+
+      await store.prune(2000);
+
+      expect(pages()).toBeLessThan(before / 4);
+      expect(
+        (dbOf(store).prepare("PRAGMA freelist_count").get() as { freelist_count: number })
+          .freelist_count
+      ).toBe(0);
+    });
+
+    it("drops what it pruned from the cache, even what the database no longer has", async () => {
+      const store = open();
+      store.put(message("m1", { timestamp: 1000 }));
+      dbOf(store).exec("DELETE FROM messages");
+
+      await store.prune(2000);
+
+      expect(store.list(CHAT_A)).toEqual([]);
+      expect(store.get(CHAT_A, "m1")).toBeUndefined();
+    });
+
+    it("drops pending messages older than the cutoff", async () => {
+      const store = open();
+      store.put(message("m0", { timestamp: 5000 }));
+      fillDisk(store);
+      store.put(bulky("m1"));
+      store.put(message("m2", { timestamp: 5000, text: "y".repeat(20_000) }));
+
+      await store.prune(2000);
+
+      expect(store.get(CHAT_A, "m1")).toBeUndefined();
+      expect(store.counts()).toEqual(new Map([[CHAT_A, 2]]));
+    });
+
+    it("stops when the store is closed between chunks", async () => {
+      const store = open();
+      store.transaction(() => {
+        for (let i = 0; i < 6000; i++) store.put(message(`m${i}`));
+      });
+
+      const pruned = store.prune(2000);
+      store.close();
+
+      await expect(pruned).resolves.toBe(5000);
+    });
+
+    it("waits while the store is migrating", async () => {
+      const store = open();
+      store.put(message("m1"));
+      (store as unknown as { migrating: boolean }).migrating = true;
+
+      expect(await store.prune(2000)).toBe(0);
+      expect(store.get(CHAT_A, "m1")).toBeDefined();
+    });
+  });
+
   it("deletes its files on destroy", () => {
     const store = open();
     store.put(message("m1"));

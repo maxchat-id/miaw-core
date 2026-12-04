@@ -79,6 +79,12 @@ export interface MessageStore {
   /** Messages per chat, placeholders not counted */
   counts(): Map<string, number>;
   stats(): { chats: number; messages: number };
+  /**
+   * Forget every message older than `before` (Unix seconds), placeholders
+   * and polls included.
+   * @returns How many messages were forgotten
+   */
+  prune(before: number): Promise<number>;
   /** Run `fn` as one write, such as a history sync batch */
   transaction<T>(fn: () => T): T;
   /** Stop storing; every method is a no-op afterwards */
