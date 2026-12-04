@@ -1,9 +1,9 @@
 # TODO — Issue #16 SQLite message store
 
 ## Phase 0 — Gate
-- [ ] T0 Pastikan konsumen history > 500/chat (tanya backend/tenant API). Tidak ada → tutup #16
-- [ ] T1 Cek versi Node di PROD + dev-mis → pilih `node:sqlite` atau `better-sqlite3`
-- [ ] T2 Putuskan retensi default; update issue #16 dengan jawaban T0–T2
+- [x] T0 Pastikan konsumen history > 500/chat (tanya backend/tenant API). Tidak ada → tutup #16
+- [x] T1 Cek versi Node di PROD + dev-mis → pilih `node:sqlite` atau `better-sqlite3`
+- [x] T2 Putuskan retensi default; update issue #16 dengan jawaban T0–T2
 
 ## Phase 1 — Plan
 - [ ] T3 Root cause/desain final + Impact Analysis di plan.md (nama fungsi + baris konkret)

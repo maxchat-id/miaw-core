@@ -2,7 +2,8 @@
 
 ## Status (2026-12-04)
 
-Phase 0 (Gate) belum mulai. Issue #16 dibuat, trio dibuat. Belum ada kode.
+Phase 0 (Gate) **selesai**: ada konsumen, driver `node:sqlite`, retensi 90 hari bisa diatur.
+Jawaban di komentar #16 (issuecomment-7403369678). Berikutnya T3. Belum ada kode.
 
 ## Goal
 
@@ -12,11 +13,10 @@ dan tidak ada lagi penulisan ulang seluruh file. Batas berpindah dari jumlah pes
 
 ## Gate sebelum desain final
 
-1. Ada konsumen nyata untuk history > 500/chat? (backend MaxChat sudah punya Mongo.) Tidak → tutup.
-2. Versi Node PROD + dev-mis → pilih driver:
-   - ≥22.5: `node:sqlite` (tanpa native build), naikkan `engines.node`.
-   - <22.5: `better-sqlite3` (prebuilt), pastikan build di server + `pnpm install` di miaw-api.
-3. Retensi default.
+1. ~~Konsumen history > 500/chat~~ → **ada** (dikonfirmasi user, fitur tidak disebut).
+2. ~~Versi Node~~ → dev-mis `v22.21.0` (exe proses miaw-api dicek), PROD diasumsikan Node 22
+   (verifikasi ulang di T16). Driver **`node:sqlite`**, `engines.node` → `>=22.13`.
+3. ~~Retensi default~~ → 90 hari, opsi `messageRetentionDays` + env `MESSAGE_RETENTION_DAYS`, `0` = tanpa batas.
 
 ## Desain
 
@@ -27,7 +27,10 @@ dan tidak ada lagi penulisan ulang seluruh file. Batas berpindah dari jumlah pes
 - **Skema:** `messages(id, chat_jid, sender, ts, type, from_me, payload BLOB, PRIMARY KEY(chat_jid,id))`,
   index `(chat_jid, ts)` dan `(id)`. `user_version` untuk migrasi skema.
 - **Tulis:** prepared statement; history sync → satu transaksi per batch; live → INSERT langsung.
-- **Retensi:** timer per instance (atau satu global), `DELETE WHERE ts < ?` bertahap per chunk,
+- **Retensi:** opsi `messageRetentionDays` (default 90, `0` = off; miaw-api: env `MESSAGE_RETENTION_DAYS`); **per instance**: miaw-api `clientOptions.messageRetentionDays` saat create, persist di
+  `instances.json`, fallback env lalu 90 — pola sama dengan `syncFullHistory` di `InstanceManager.createClient`.
+  Bisa diubah saat jalan: `PATCH /instances/:id` (schema `updateInstance`) → setter di `MiawClient`,
+  berlaku di siklus prune berikutnya tanpa reconnect, ikut di-persist. Timer per instance (atau satu global), `DELETE WHERE ts < ?` bertahap per chunk,
   `auto_vacuum=INCREMENTAL` + `incremental_vacuum`.
 - **Memori:** `cache_size` negatif (KB) dari env; `mmap_size=0`.
 - **Lifecycle:** buka di `connect()`, tutup di dispose/disconnect, hapus file (+`-wal`,`-shm`) di
@@ -71,3 +74,7 @@ persetujuan lead. Rollback = flag `memory` (file `.migrated` masih ada untuk rol
 | 2026-12-04 | Payload blob proto, thumbnail tidak disimpan | Lebih kecil dari JSON; mengikuti #15 |
 | 2026-12-04 | Gate T0: tutup #16 kalau tidak ada konsumen history > 500/chat | Backend MaxChat sudah simpan pesan di Mongo; bisa jadi duplikasi tanpa manfaat |
 | 2026-12-04 | Branch kerja `feat/16-sqlite-message-store` dari `origin/fix/bound-message-store` | #16 dibangun di atas #15; trio di-commit di sana |
+| 2026-12-04 | Gate lolos: ada konsumen history > 500/chat | Dikonfirmasi user; #16 lanjut |
+| 2026-12-04 | Driver `node:sqlite`, `engines.node >=22.13` | dev-mis v22.21.0; PROD diasumsikan Node 22 (cek ulang saat deploy); tanpa native build, tanpa flag sejak 22.13 |
+| 2026-12-04 | Retensi default 90 hari, bisa diatur (`messageRetentionDays` / `MESSAGE_RETENTION_DAYS`, `0` = off) | Permintaan user: retensi bisa di-set |
+| 2026-12-04 | Retensi per instance + bisa diubah lewat `PATCH /instances/:id` tanpa reconnect | Permintaan user; tiap tenant bisa beda kebutuhan |
