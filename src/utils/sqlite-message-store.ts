@@ -1,0 +1,541 @@
+/**
+ * The message store kept in SQLite: one `messages.db` per instance, the
+ * source of truth, with the bounded in-memory store in front of it as a hot
+ * cache. Writes go to the database first, then to the cache; reads try the
+ * cache first.
+ *
+ * `node:sqlite` is loaded only when this store is opened, so the `memory`
+ * store needs neither Node 22 nor prints its experimental warning.
+ *
+ * When a write fails (disk full, I/O error) the message still counts as
+ * stored: it goes to the cache and to a pending list that the cache cannot
+ * evict, which dedup also checks and which is written at the next put that
+ * reaches the database.
+ *
+ *   put(message)
+ *     ├─ pending writes? → write them first (one transaction)
+ *     ├─ id pending      → dedup against the pending message
+ *     ├─ dedup in DB     → duplicate: done
+ *     ├─ write to DB     → cache → inserted | upgraded
+ *     └─ DB throws       → cache + pending (≤ maxPendingWrites, oldest dropped)
+ *                          + onError once per failure episode
+ */
+import fs from "node:fs";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import type { MiawMessage } from "../types/index.js";
+import {
+  MemoryMessageStore,
+  type MemoryMessageStoreLimits,
+} from "./memory-message-store.js";
+import {
+  isPlaceholderMessage,
+  MessageStoreError,
+  MessageStoreUnavailableError,
+  timestampOf,
+  type MessageStore,
+  type PutResult,
+  type StoredMessageMatch,
+} from "./message-store.js";
+
+/** First Node release with `node:sqlite` available without a flag. */
+export const SQLITE_MIN_NODE_VERSION = "22.13.0";
+export const MESSAGES_DB_FILE = "messages.db";
+const SCHEMA_VERSION = 1;
+const DEFAULT_MAX_PENDING_WRITES = 10_000;
+
+export interface SqliteMessageStoreOptions {
+  /** Folder of the instance; the database is `messages.db` in it */
+  dir: string;
+  /** Limits of the in-memory cache in front of the database */
+  cacheLimits: MemoryMessageStoreLimits;
+  /** SQLite page cache, in KiB */
+  cacheSizeKb?: number;
+  /** Messages kept for a later write while the database cannot be written */
+  maxPendingWrites?: number;
+  /**
+   * Called when writes start failing, and when pending writes start being
+   * dropped; at most once each until a write succeeds again.
+   */
+  onError?: (error: MessageStoreError) => void;
+}
+
+/** Whether this Node version can open a `sqlite` message store. */
+export function isSqliteSupported(nodeVersion = process.versions.node): boolean {
+  const [major, minor] = nodeVersion.split(".").map(Number);
+  const [minMajor, minMinor] = SQLITE_MIN_NODE_VERSION.split(".").map(Number);
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
+function loadSqlite(): typeof import("node:sqlite") {
+  if (!isSqliteSupported()) {
+    throw new MessageStoreUnavailableError(
+      `The sqlite message store needs Node.js >= ${SQLITE_MIN_NODE_VERSION} (running ${process.versions.node})`
+    );
+  }
+  return process.getBuiltinModule("node:sqlite");
+}
+
+const SCHEMA = `
+CREATE TABLE messages (
+  seq INTEGER PRIMARY KEY,
+  chat_jid TEXT NOT NULL,
+  id TEXT NOT NULL,
+  from_me INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  placeholder INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE UNIQUE INDEX messages_chat_id ON messages (chat_jid, id) WHERE id <> '';
+CREATE INDEX messages_chat_ts ON messages (chat_jid, ts, seq);
+CREATE INDEX messages_id ON messages (id);
+CREATE INDEX messages_ts ON messages (ts);
+
+CREATE TABLE chat_counts (
+  chat_jid TEXT PRIMARY KEY,
+  total INTEGER NOT NULL,
+  visible INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TRIGGER messages_counts_insert AFTER INSERT ON messages BEGIN
+  INSERT INTO chat_counts (chat_jid, total, visible)
+    VALUES (new.chat_jid, 1, 1 - new.placeholder)
+    ON CONFLICT (chat_jid) DO UPDATE
+      SET total = total + 1, visible = visible + 1 - new.placeholder;
+END;
+CREATE TRIGGER messages_counts_delete AFTER DELETE ON messages BEGIN
+  UPDATE chat_counts SET total = total - 1, visible = visible - 1 + old.placeholder
+    WHERE chat_jid = old.chat_jid;
+  DELETE FROM chat_counts WHERE chat_jid = old.chat_jid AND total <= 0;
+END;
+CREATE TRIGGER messages_counts_update AFTER UPDATE OF placeholder ON messages
+  WHEN old.placeholder <> new.placeholder BEGIN
+  UPDATE chat_counts SET visible = visible + old.placeholder - new.placeholder
+    WHERE chat_jid = new.chat_jid;
+END;
+
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+`;
+
+type Statements = ReturnType<typeof prepareStatements>;
+
+function prepareStatements(db: DatabaseSync) {
+  return {
+    placeholderOf: db.prepare(
+      "SELECT placeholder FROM messages WHERE chat_jid = ? AND id = ?"
+    ),
+    insert: db.prepare(
+      "INSERT INTO messages (chat_jid, id, from_me, ts, placeholder, payload) VALUES (?, ?, ?, ?, ?, ?)"
+    ),
+    replace: db.prepare(
+      "UPDATE messages SET from_me = ?, ts = ?, placeholder = ?, payload = ? WHERE chat_jid = ? AND id = ?"
+    ),
+    get: db.prepare("SELECT payload FROM messages WHERE chat_jid = ? AND id = ?"),
+    byId: db.prepare("SELECT chat_jid, payload FROM messages WHERE id = ? ORDER BY seq"),
+    oldest: db.prepare(
+      "SELECT ts, payload FROM messages WHERE chat_jid = ? ORDER BY ts, seq LIMIT 1"
+    ),
+    newest: db.prepare(
+      "SELECT ts, payload FROM messages WHERE chat_jid = ? ORDER BY ts DESC, seq DESC LIMIT 1"
+    ),
+    counts: db.prepare("SELECT chat_jid, visible FROM chat_counts"),
+    stats: db.prepare("SELECT count(*) AS chats, total(total) AS messages FROM chat_counts"),
+  };
+}
+
+function parse(payload: unknown): MiawMessage {
+  return JSON.parse(payload as string) as MiawMessage;
+}
+
+export class SqliteMessageStore implements MessageStore {
+  readonly file: string;
+  private db: DatabaseSync | undefined;
+  private statements: Statements | undefined;
+  private readonly cache: MemoryMessageStore;
+  // Messages that are stored as far as the caller knows but not yet in the
+  // database, by `pendingKey`, oldest first.
+  private pending: Map<string, MiawMessage> = new Map();
+  private pendingWithoutId = 0;
+  // Written inside the running transaction: pending again if it rolls back.
+  private transactionWrites: MiawMessage[] | undefined;
+  private failing = false;
+  private droppingReported = false;
+
+  constructor(private readonly options: SqliteMessageStoreOptions) {
+    this.file = path.join(options.dir, MESSAGES_DB_FILE);
+    this.cache = new MemoryMessageStore(options.cacheLimits);
+  }
+
+  /**
+   * Open the database, creating the folder and the schema when missing.
+   * Opening an open store does nothing.
+   * @throws MessageStoreUnavailableError when it cannot be opened
+   */
+  open(): void {
+    if (this.db) return;
+    const sqlite = loadSqlite();
+
+    let db: DatabaseSync | undefined;
+    try {
+      fs.mkdirSync(this.options.dir, { recursive: true });
+      db = new sqlite.DatabaseSync(this.file);
+      // Only takes effect before the first table is created.
+      db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+      db.exec("PRAGMA journal_mode = WAL");
+      db.exec("PRAGMA synchronous = NORMAL");
+      db.exec("PRAGMA mmap_size = 0");
+      if (this.options.cacheSizeKb !== undefined) {
+        db.exec(`PRAGMA cache_size = ${-Math.abs(Math.trunc(this.options.cacheSizeKb))}`);
+      }
+
+      const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
+        user_version: number;
+      };
+      if (version > SCHEMA_VERSION) {
+        throw new Error(`schema version ${version} is newer than ${SCHEMA_VERSION}`);
+      }
+      if (version < SCHEMA_VERSION) {
+        db.exec("BEGIN");
+        db.exec(SCHEMA);
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        db.exec("COMMIT");
+      }
+      this.statements = prepareStatements(db);
+    } catch (error) {
+      try {
+        db?.close();
+      } catch {
+        // Already failing; the open error is the one to report.
+      }
+      throw new MessageStoreUnavailableError(
+        `Cannot open message store ${this.file}: ${(error as Error).message}`,
+        { cause: error }
+      );
+    }
+    this.db = db;
+  }
+
+  put(message: MiawMessage): PutResult {
+    const statements = this.statements;
+    if (!statements) return "duplicate";
+    this.writePending();
+
+    const key = this.pendingKey(message);
+    if (key && this.pending.has(key)) return this.putPending(key, message);
+
+    let result: PutResult;
+    try {
+      result = this.dedup(statements, message);
+    } catch (error) {
+      // Dedup against the cache, as when there is no database.
+      result = this.cache.put(message);
+      if (result !== "duplicate") this.writeFailed(error, [message]);
+      return result;
+    }
+    if (result === "duplicate") return result;
+
+    try {
+      this.write(statements, message, result);
+      this.writeSucceeded();
+    } catch (error) {
+      this.writeFailed(error, [message]);
+    }
+    this.cache.put(message);
+    return result;
+  }
+
+  get(chatJid: string, id: string): MiawMessage | undefined {
+    if (!this.statements || !id) return undefined;
+    const cached = this.cache.get(chatJid, id) ?? this.pending.get(this.keyOf(chatJid, id));
+    if (cached) return cached;
+    const row = this.statements.get.get(chatJid, id);
+    return row ? parse(row.payload) : undefined;
+  }
+
+  findMessages(query: { id: string; fromMe?: boolean }): StoredMessageMatch[] {
+    if (!this.statements || !query.id) return [];
+    const byChat = new Map<string, MiawMessage>();
+    for (const row of this.statements.byId.all(query.id)) {
+      byChat.set(row.chat_jid as string, parse(row.payload));
+    }
+    for (const message of this.pending.values()) {
+      if (message.id === query.id) byChat.set(message.from, message);
+    }
+
+    const matches: StoredMessageMatch[] = [];
+    for (const [chatJid, message] of byChat) {
+      if (query.fromMe === undefined || message.fromMe === query.fromMe) {
+        matches.push({ chatJid, message });
+      }
+    }
+    return matches;
+  }
+
+  update(chatJid: string, id: string, fn: (message: MiawMessage) => MiawMessage): boolean {
+    const statements = this.statements;
+    const current = this.get(chatJid, id);
+    if (!statements || !current) return false;
+
+    const next = fn(current);
+    const key = this.keyOf(chatJid, id);
+    if (this.pending.has(key)) {
+      this.pending.set(key, next);
+    } else {
+      try {
+        this.write(statements, next, "upgraded");
+        this.writeSucceeded();
+      } catch (error) {
+        // Not kept for later: a pending write never replaces a real message.
+        this.reportFailure(error);
+      }
+    }
+    if (!this.cache.update(chatJid, id, () => next)) this.cache.put(next);
+    return true;
+  }
+
+  /** The cached messages of a chat that are not placeholders, in stored order. */
+  list(chatJid: string): MiawMessage[] {
+    return this.cache.list(chatJid);
+  }
+
+  hold(chatJid: string): void {
+    this.cache.hold(chatJid);
+  }
+
+  oldest(chatJid: string): MiawMessage | undefined {
+    return this.edge(chatJid, "oldest");
+  }
+
+  newest(chatJid: string): MiawMessage | undefined {
+    return this.edge(chatJid, "newest");
+  }
+
+  counts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    if (!this.statements) return counts;
+    for (const row of this.statements.counts.all()) {
+      counts.set(row.chat_jid as string, Number(row.visible));
+    }
+    // A pending message is new to the database or replaces a placeholder.
+    for (const message of this.pending.values()) {
+      const visible = isPlaceholderMessage(message) ? 0 : 1;
+      counts.set(message.from, (counts.get(message.from) ?? 0) + visible);
+    }
+    return counts;
+  }
+
+  stats(): { chats: number; messages: number } {
+    if (!this.statements) return { chats: 0, messages: 0 };
+    const row = this.statements.stats.get() as { chats: number; messages: number };
+    return { chats: Number(row.chats), messages: Number(row.messages) + this.pending.size };
+  }
+
+  /**
+   * Run `fn` in one database transaction. A write that fails inside it rolls
+   * the transaction back; what it had written becomes pending, and the rest
+   * of `fn` writes outside a transaction.
+   */
+  transaction<T>(fn: () => T): T {
+    const db = this.db;
+    if (!db || this.transactionWrites) return fn();
+
+    try {
+      db.exec("BEGIN");
+    } catch (error) {
+      this.reportFailure(error);
+      return fn();
+    }
+    this.transactionWrites = [];
+
+    let result: T;
+    try {
+      result = fn();
+    } catch (error) {
+      this.rollback(undefined);
+      throw error;
+    }
+
+    if (this.transactionWrites) {
+      try {
+        db.exec("COMMIT");
+        this.transactionWrites = undefined;
+      } catch (error) {
+        this.rollback(error);
+      }
+    }
+    return result;
+  }
+
+  /** Write what is pending if it can be written, then close the database. */
+  close(): void {
+    if (!this.db) return;
+    this.writePending();
+    this.shutDown();
+  }
+
+  /** Close the database and delete its files. */
+  destroy(): void {
+    if (this.db) this.shutDown();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(this.file + suffix, { force: true });
+    }
+  }
+
+  private shutDown(): void {
+    try {
+      this.db?.close();
+    } finally {
+      this.db = undefined;
+      this.statements = undefined;
+      this.transactionWrites = undefined;
+      this.pending.clear();
+      this.cache.clear();
+      this.failing = false;
+      this.droppingReported = false;
+    }
+  }
+
+  /** Whether a message is new, replaces a stored placeholder, or is already stored. */
+  private dedup(statements: Statements, message: MiawMessage): PutResult {
+    if (!message.id) return "inserted";
+    const row = statements.placeholderOf.get(message.from, message.id);
+    if (!row) return "inserted";
+    return row.placeholder === 1 && !isPlaceholderMessage(message) ? "upgraded" : "duplicate";
+  }
+
+  private write(statements: Statements, message: MiawMessage, result: PutResult): void {
+    const fromMe = message.fromMe ? 1 : 0;
+    const ts = timestampOf(message);
+    const placeholder = isPlaceholderMessage(message) ? 1 : 0;
+    const payload = JSON.stringify(message);
+    if (result === "inserted") {
+      statements.insert.run(message.from, message.id ?? "", fromMe, ts, placeholder, payload);
+    } else {
+      statements.replace.run(fromMe, ts, placeholder, payload, message.from, message.id);
+    }
+    this.transactionWrites?.push(message);
+  }
+
+  /** Write every pending message; they stay pending when that fails. */
+  private writePending(): void {
+    const statements = this.statements;
+    if (!statements || this.pending.size === 0) return;
+    const messages = [...this.pending.values()];
+
+    try {
+      this.transaction(() => {
+        for (const message of messages) {
+          const result = this.dedup(statements, message);
+          if (result !== "duplicate") this.write(statements, message, result);
+        }
+        // Inside a running transaction they are pending again if it rolls back.
+        this.pending.clear();
+      });
+    } catch (error) {
+      this.writeFailed(error, []);
+      return;
+    }
+    if (this.pending.size === 0) this.writeSucceeded();
+  }
+
+  private putPending(key: string, message: MiawMessage): PutResult {
+    const pending = this.pending.get(key)!;
+    if (!isPlaceholderMessage(pending) || isPlaceholderMessage(message)) return "duplicate";
+    this.pending.set(key, message);
+    this.cache.put(message);
+    return "upgraded";
+  }
+
+  private rollback(error: unknown): void {
+    const written = this.transactionWrites ?? [];
+    this.transactionWrites = undefined;
+    try {
+      this.db?.exec("ROLLBACK");
+    } catch {
+      // SQLite may have rolled back already.
+    }
+    if (written.length > 0 || error) this.writeFailed(error, written);
+  }
+
+  private writeFailed(error: unknown, messages: MiawMessage[]): void {
+    if (this.transactionWrites) {
+      // The transaction cannot commit now: undo it, so its writes and these
+      // become pending, and the rest of it writes outside a transaction.
+      const written = this.transactionWrites;
+      this.transactionWrites = undefined;
+      try {
+        this.db?.exec("ROLLBACK");
+      } catch {
+        // SQLite may have rolled back already.
+      }
+      messages = [...written, ...messages];
+    }
+
+    for (const message of messages) {
+      const key = this.pendingKey(message) ?? `\u0001${this.pendingWithoutId++}`;
+      if (!this.pending.has(key)) this.pending.set(key, message);
+    }
+    const max = this.options.maxPendingWrites ?? DEFAULT_MAX_PENDING_WRITES;
+    let dropped = 0;
+    for (const key of this.pending.keys()) {
+      if (this.pending.size <= max) break;
+      this.pending.delete(key);
+      dropped++;
+    }
+
+    if (error) this.reportFailure(error);
+    if (dropped > 0 && !this.droppingReported) {
+      this.droppingReported = true;
+      this.options.onError?.(
+        new MessageStoreError(
+          "MESSAGE_STORE_WRITE_FAILED",
+          `Message store ${this.file} cannot be written: dropping the oldest of ${max} pending messages`
+        )
+      );
+    }
+  }
+
+  private reportFailure(error: unknown): void {
+    if (this.failing) return;
+    this.failing = true;
+    this.options.onError?.(
+      new MessageStoreError(
+        "MESSAGE_STORE_WRITE_FAILED",
+        `Message store ${this.file} cannot be written: ${(error as Error)?.message ?? error}`,
+        { cause: error }
+      )
+    );
+  }
+
+  private writeSucceeded(): void {
+    if (this.pending.size > 0) return;
+    this.failing = false;
+    this.droppingReported = false;
+  }
+
+  private edge(chatJid: string, which: "oldest" | "newest"): MiawMessage | undefined {
+    if (!this.statements) return undefined;
+    const row = this.statements[which].get(chatJid);
+    let edge = row ? parse(row.payload) : undefined;
+    let edgeTimestamp = row ? Number(row.ts) : which === "oldest" ? Infinity : -Infinity;
+
+    // Pending messages count as stored after everything in the database.
+    for (const message of this.pending.values()) {
+      if (message.from !== chatJid) continue;
+      const timestamp = timestampOf(message);
+      if (which === "oldest" ? timestamp < edgeTimestamp : timestamp >= edgeTimestamp) {
+        edge = message;
+        edgeTimestamp = timestamp;
+      }
+    }
+    return edge;
+  }
+
+  private keyOf(chatJid: string, id: string): string {
+    return `${chatJid}\u0000${id}`;
+  }
+
+  private pendingKey(message: MiawMessage): string | undefined {
+    return message.id ? this.keyOf(message.from, message.id) : undefined;
+  }
+}

@@ -1,0 +1,344 @@
+/**
+ * What only the sqlite store does: keep messages across restarts, dedup
+ * against the database rather than its cache, keep `chat_counts` in step,
+ * and keep failed writes until the database can be written again.
+ */
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, beforeEach, afterEach, it, expect } from "@jest/globals";
+import type { MiawMessage } from "../../src/types/index.js";
+import {
+  MessageStoreError,
+  MessageStoreUnavailableError,
+} from "../../src/utils/message-store.js";
+import {
+  isSqliteSupported,
+  SqliteMessageStore,
+  type SqliteMessageStoreOptions,
+} from "../../src/utils/sqlite-message-store.js";
+
+const CHAT_A = "6281111111111@s.whatsapp.net";
+const CHAT_B = "6282222222222@s.whatsapp.net";
+
+function message(id: string, overrides: Partial<MiawMessage> = {}): MiawMessage {
+  return {
+    id,
+    from: CHAT_A,
+    text: `text ${id}`,
+    timestamp: 1000,
+    isGroup: false,
+    fromMe: false,
+    type: "text",
+    raw: { key: { id }, message: { conversation: `text ${id}` } },
+    ...overrides,
+  } as MiawMessage;
+}
+
+function placeholder(id: string, overrides: Partial<MiawMessage> = {}): MiawMessage {
+  return message(id, {
+    text: undefined,
+    type: "unknown",
+    raw: { key: { id }, messageStubType: 2 },
+    ...overrides,
+  });
+}
+
+/** A message big enough to need new database pages. */
+function bulky(id: string): MiawMessage {
+  return message(id, { text: `${id} ${"x".repeat(20_000)}` });
+}
+
+function dbOf(store: SqliteMessageStore): DatabaseSync {
+  return (store as unknown as { db: DatabaseSync }).db;
+}
+
+/** Make every write that needs a new page fail with SQLITE_FULL. */
+function fillDisk(store: SqliteMessageStore): void {
+  const db = dbOf(store);
+  const { page_count } = db.prepare("PRAGMA page_count").get() as { page_count: number };
+  db.exec(`PRAGMA max_page_count = ${page_count}`);
+}
+
+function freeDisk(store: SqliteMessageStore): void {
+  dbOf(store).exec("PRAGMA max_page_count = 1073741823");
+}
+
+describe("SqliteMessageStore", () => {
+  let dir: string;
+  let stores: SqliteMessageStore[];
+  let errors: MessageStoreError[];
+
+  function open(overrides: Partial<SqliteMessageStoreOptions> = {}): SqliteMessageStore {
+    const store = new SqliteMessageStore({
+      dir,
+      cacheLimits: { maxMessagesPerChat: 500, maxStoredMessages: 10000 },
+      onError: (error) => errors.push(error),
+      ...overrides,
+    });
+    store.open();
+    stores.push(store);
+    return store;
+  }
+
+  function reopen(store: SqliteMessageStore): SqliteMessageStore {
+    store.close();
+    return open();
+  }
+
+  beforeEach(() => {
+    dir = join(mkdtempSync(join(tmpdir(), "miaw-sqlite-store-")), "instance");
+    stores = [];
+    errors = [];
+  });
+
+  afterEach(() => {
+    for (const store of stores) store.close();
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  });
+
+  describe("open", () => {
+    it("creates the instance folder and is idempotent", () => {
+      const store = open();
+      expect(existsSync(store.file)).toBe(true);
+      expect(() => store.open()).not.toThrow();
+    });
+
+    it("uses WAL, NORMAL sync, incremental vacuum and the planned indexes", () => {
+      const db = dbOf(open());
+      const pragma = (name: string) => Object.values(db.prepare(`PRAGMA ${name}`).get()!)[0];
+
+      expect(pragma("journal_mode")).toBe("wal");
+      expect(pragma("synchronous")).toBe(1);
+      expect(pragma("auto_vacuum")).toBe(2);
+      expect(pragma("mmap_size")).toBe(0);
+      expect(pragma("user_version")).toBe(1);
+
+      const indexes = db
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'")
+        .all()
+        .map((row) => `${row.name}: ${row.sql}`);
+      expect(indexes).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("(chat_jid, id) WHERE id <> ''"),
+          expect.stringContaining("(chat_jid, ts, seq)"),
+          expect.stringContaining("messages_id ON messages (id)"),
+          expect.stringContaining("messages_ts ON messages (ts)"),
+        ])
+      );
+    });
+
+    it("throws MessageStoreUnavailableError for a file that is not a database", () => {
+      const store = open();
+      store.close();
+      writeFileSync(store.file, "not a database, just text that is long enough".repeat(20));
+      rmSync(`${store.file}-wal`, { force: true });
+      rmSync(`${store.file}-shm`, { force: true });
+
+      const broken = new SqliteMessageStore({
+        dir,
+        cacheLimits: { maxMessagesPerChat: 1, maxStoredMessages: 1 },
+      });
+      let thrown: unknown;
+      try {
+        broken.open();
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(MessageStoreUnavailableError);
+      expect((thrown as MessageStoreError).code).toBe("MESSAGE_STORE_UNAVAILABLE");
+      expect(broken.put(message("m1"))).toBe("duplicate");
+    });
+
+    it("knows which Node versions can run it", () => {
+      expect(isSqliteSupported("18.19.0")).toBe(false);
+      expect(isSqliteSupported("22.12.0")).toBe(false);
+      expect(isSqliteSupported("22.13.0")).toBe(true);
+      expect(isSqliteSupported("22.21.0")).toBe(true);
+      expect(isSqliteSupported("24.0.0")).toBe(true);
+    });
+  });
+
+  it("keeps messages, counts and dedup across a restart", () => {
+    let store = open();
+    store.put(message("m1", { timestamp: 2000 }));
+    store.put(message("m0", { timestamp: 1000 }));
+    store.put(placeholder("p1", { from: CHAT_B }));
+
+    store = reopen(store);
+
+    expect(store.get(CHAT_A, "m1")?.text).toBe("text m1");
+    expect(store.findMessages({ id: "m0" })).toHaveLength(1);
+    expect(store.counts()).toEqual(new Map([[CHAT_A, 2], [CHAT_B, 0]]));
+    expect(store.oldest(CHAT_A)?.id).toBe("m0");
+    expect(store.newest(CHAT_A)?.id).toBe("m1");
+    expect(store.put(message("m1"))).toBe("duplicate");
+    expect(store.put(message("p1", { from: CHAT_B }))).toBe("upgraded");
+    // Only what this run stored is cached.
+    expect(store.list(CHAT_A)).toEqual([]);
+    expect(store.list(CHAT_B).map((m) => m.id)).toEqual(["p1"]);
+  });
+
+  it("dedups against the database once the cache has dropped a message", () => {
+    const store = open({ cacheLimits: { maxMessagesPerChat: 2, maxStoredMessages: 10000 } });
+    for (let index = 0; index < 10; index++) {
+      store.put(message(`m${index}`, { timestamp: 1000 + index }));
+    }
+    expect(store.list(CHAT_A).map((m) => m.id)).not.toContain("m0");
+
+    expect(store.put(message("m0", { timestamp: 1000 }))).toBe("duplicate");
+    expect(store.get(CHAT_A, "m0")?.text).toBe("text m0");
+    expect(store.counts().get(CHAT_A)).toBe(10);
+  });
+
+  it("keeps chat_counts equal to counting the table", () => {
+    const store = open();
+    store.put(message("m1"));
+    store.put(message(""));
+    store.put(placeholder("p1"));
+    store.put(placeholder("p2", { from: CHAT_B }));
+    store.put(message("p2", { from: CHAT_B }));
+    store.update(CHAT_A, "p1", (m) => ({ ...m, type: "text", text: "now real" }));
+
+    const grouped = dbOf(store)
+      .prepare(
+        "SELECT chat_jid, count(*) AS total, sum(1 - placeholder) AS visible FROM messages GROUP BY chat_jid ORDER BY chat_jid"
+      )
+      .all();
+    const counted = dbOf(store)
+      .prepare("SELECT chat_jid, total, visible FROM chat_counts ORDER BY chat_jid")
+      .all();
+    expect(counted).toEqual(grouped);
+    expect(store.counts()).toEqual(new Map([[CHAT_A, 3], [CHAT_B, 1]]));
+    expect(store.stats()).toEqual({ chats: 2, messages: 4 });
+  });
+
+  it("deletes its files on destroy", () => {
+    const store = open();
+    store.put(message("m1"));
+    store.destroy();
+
+    expect(existsSync(store.file)).toBe(false);
+    expect(existsSync(`${store.file}-wal`)).toBe(false);
+    expect(existsSync(`${store.file}-shm`)).toBe(false);
+    expect(open().get(CHAT_A, "m1")).toBeUndefined();
+  });
+
+  describe("when the database cannot be written", () => {
+    it("still stores the message once and reports one error per episode", () => {
+      const store = open();
+      store.put(message("m0"));
+      fillDisk(store);
+
+      expect(store.put(bulky("m1"))).toBe("inserted");
+      expect(store.put(bulky("m2"))).toBe("inserted");
+      expect(store.put(bulky("m1"))).toBe("duplicate");
+      expect(store.get(CHAT_A, "m1")?.id).toBe("m1");
+      expect(store.counts().get(CHAT_A)).toBe(3);
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0].code).toBe("MESSAGE_STORE_WRITE_FAILED");
+    });
+
+    it("dedups a pending message the cache has already dropped", () => {
+      const store = open({ cacheLimits: { maxMessagesPerChat: 1, maxStoredMessages: 10000 } });
+      fillDisk(store);
+      store.put(bulky("m1"));
+      for (let index = 2; index < 6; index++) store.put(bulky(`m${index}`));
+      expect(store.list(CHAT_A).map((m) => m.id)).not.toContain("m1");
+
+      expect(store.put(bulky("m1"))).toBe("duplicate");
+      expect(store.get(CHAT_A, "m1")?.id).toBe("m1");
+    });
+
+    it("upgrades a pending placeholder", () => {
+      const store = open();
+      fillDisk(store);
+      store.put(placeholder("p1"));
+      expect(store.put(bulky("p1"))).toBe("upgraded");
+      expect(store.put(placeholder("p1"))).toBe("duplicate");
+      expect(store.get(CHAT_A, "p1")?.type).toBe("text");
+    });
+
+    it("writes what is pending once the database recovers", () => {
+      let store = open();
+      fillDisk(store);
+      store.put(bulky("m1"));
+      store.put(bulky("m2"));
+
+      freeDisk(store);
+      expect(store.put(message("m3"))).toBe("inserted");
+      store = reopen(store);
+
+      expect(["m1", "m2", "m3"].map((id) => store.get(CHAT_A, id)?.id)).toEqual(["m1", "m2", "m3"]);
+      expect(store.counts().get(CHAT_A)).toBe(3);
+
+      // A new failure is a new episode.
+      fillDisk(store);
+      store.put(bulky("m4"));
+      expect(errors).toHaveLength(2);
+    });
+
+    it("drops the oldest pending message past the limit, reporting it once", () => {
+      let store = open({
+        maxPendingWrites: 3,
+        cacheLimits: { maxMessagesPerChat: 1, maxStoredMessages: 10000 },
+      });
+      fillDisk(store);
+      for (let index = 1; index <= 5; index++) store.put(bulky(`m${index}`));
+
+      freeDisk(store);
+      store.put(message("m6"));
+      store = reopen(store);
+
+      expect(["m1", "m2", "m3", "m4", "m5"].map((id) => !!store.get(CHAT_A, id))).toEqual([
+        false,
+        false,
+        true,
+        true,
+        true,
+      ]);
+      expect(errors.map((error) => error.code)).toEqual([
+        "MESSAGE_STORE_WRITE_FAILED",
+        "MESSAGE_STORE_WRITE_FAILED",
+      ]);
+    });
+
+    it("keeps what a failed transaction had written", () => {
+      let store = open();
+      store.transaction(() => {
+        store.put(message("m1"));
+        fillDisk(store);
+        store.put(bulky("m2"));
+        store.put(message("m3"));
+      });
+      expect(store.get(CHAT_A, "m1")?.id).toBe("m1");
+
+      freeDisk(store);
+      store.put(message("m4"));
+      store = reopen(store);
+
+      expect(["m1", "m2", "m3", "m4"].map((id) => store.get(CHAT_A, id)?.id)).toEqual([
+        "m1",
+        "m2",
+        "m3",
+        "m4",
+      ]);
+    });
+
+    it("keeps what a transaction had written when its function throws", () => {
+      let store = open();
+      expect(() =>
+        store.transaction(() => {
+          store.put(message("m1"));
+          throw new Error("history batch failed");
+        })
+      ).toThrow("history batch failed");
+
+      store.put(message("m2"));
+      store = reopen(store);
+      expect(store.get(CHAT_A, "m1")?.id).toBe("m1");
+    });
+  });
+});

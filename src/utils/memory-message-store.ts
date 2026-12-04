@@ -49,6 +49,7 @@ export class MemoryMessageStore implements MessageStore {
   // Chats whose loadMoreMessages() answer just arrived, and until when they
   // are left untrimmed so the caller can read what it asked for.
   private trimHolds: Map<string, number> = new Map();
+  private closed = false;
 
   constructor(private readonly limits: MemoryMessageStoreLimits) {}
 
@@ -57,6 +58,7 @@ export class MemoryMessageStore implements MessageStore {
    * placeholder is replaced by the real message.
    */
   put(message: MiawMessage): PutResult {
+    if (this.closed) return "duplicate";
     const chatJid = message.from;
     const bucket = this.chats.get(chatJid);
 
@@ -223,6 +225,20 @@ export class MemoryMessageStore implements MessageStore {
     this.idIndex.clear();
     this.count = 0;
     this.trimHolds.clear();
+  }
+
+  transaction<T>(fn: () => T): T {
+    return fn();
+  }
+
+  /** Forget every message and store nothing more. */
+  close(): void {
+    this.clear();
+    this.closed = true;
+  }
+
+  destroy(): void {
+    this.close();
   }
 
   /** Index of a stored message in its chat bucket, by message id. */

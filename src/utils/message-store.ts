@@ -36,7 +36,35 @@ export interface MessageStore {
   /** Messages per chat, placeholders not counted */
   counts(): Map<string, number>;
   stats(): { chats: number; messages: number };
-  clear(): void;
+  /** Run `fn` as one write, such as a history sync batch */
+  transaction<T>(fn: () => T): T;
+  /** Stop storing; every method is a no-op afterwards */
+  close(): void;
+  /** Close and forget every stored message */
+  destroy(): void;
+}
+
+export type MessageStoreErrorCode =
+  | "MESSAGE_STORE_WRITE_FAILED"
+  | "MESSAGE_STORE_UNAVAILABLE";
+
+export class MessageStoreError extends Error {
+  constructor(
+    readonly code: MessageStoreErrorCode,
+    message: string,
+    options?: { cause?: unknown }
+  ) {
+    super(message, options);
+    this.name = "MessageStoreError";
+  }
+}
+
+/** The message store cannot be opened: retrying the connection will not help. */
+export class MessageStoreUnavailableError extends MessageStoreError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super("MESSAGE_STORE_UNAVAILABLE", message, options);
+    this.name = "MessageStoreUnavailableError";
+  }
 }
 
 const PLACEHOLDER_STUB_TYPES = new Set<unknown>([
