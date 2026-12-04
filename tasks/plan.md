@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`); berikutnya T8.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`); berikutnya T9.
 
 ## Goal
 
@@ -288,3 +288,6 @@ hanya di DB — lihat Remediasi butir 7).
 | 2026-12-04 | T7: paging lewat metode `page(chat,{limit,before})` terpisah, bukan overload `list`; cursor base64url `ts:seq`; `seq` memory via WeakMap, ikut saat upgrade/update | Tipe hasil `list` tetap array; urutan sama dengan baris DB (seq tetap saat UPDATE) |
 | 2026-12-04 | T7: `close()` di `dispose` dan cek `persistenceEpoch` di `handlePollVote` ditunda ke T10; `getStoredMessage` sinkron | Lifecycle penuh ada di T10; store sinkron (D: MessageStore sinkron) |
 | 2026-12-04 | T7: CLI `get messages --limit N` = N terbaru dari seluruh store | D10: `--limit` diteruskan ke `getChatMessages` |
+| 2026-12-04 | T8: `prune(before)` async; memory store **memangkas sungguhan** (bukan no-op) tapi client hanya menjalankan retensi di mode sqlite | Satu kontrak untuk kedua impl; cache sqlite = MemoryMessageStore butuh prune; perilaku mode memory tidak berubah |
+| 2026-12-04 | T8: `put` **tidak** menolak ts < cutoff; Remediasi 8 dipenuhi dengan membuang cache + pending di awal prune (sinkron, sebelum chunk pertama) | Menolak di `put` membuat pesan live ber-ts aneh (0/clock skew) tidak ter-emit (`isNew`); `chat_counts` tak bisa difilter ts |
+| 2026-12-04 | T8: `setMessageRetentionDays(n)` langsung menjalankan prune (bukan menunggu siklus jam berikutnya), prune berantai satu per satu; nilai tak valid di constructor → 90, di setter → `RangeError` | Acceptance "setelah ubah retensi langsung konsisten"; setter publik harus menolak input buruk |

@@ -4,45 +4,40 @@ Issue: https://github.com/maxchat-id/miaw-core/issues/16 (label enhancement, ass
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 
-## 1. Yang baru selesai (sesi 2026-12-04, ke-8) — T7 selesai, commit `c18a1d1`
+## 1. Yang baru selesai (sesi 2026-12-04, ke-9) — T8 selesai, commit `2469f8b`
 
-- Interface `MessageStore.page(chat,{limit,before}) → {messages,nextCursor?}` (metode baru, bukan overload
-  `list`): non-placeholder, `limit` terbaru lebih tua dari `before`, urut `(ts,seq)` naik. Cursor opaque
-  base64url `ts:seq` (`encodeCursor`/`decodeCursor`, cursor asing → `RangeError`). Memory: `seq` via
-  `WeakMap`, ikut ke pesan pengganti saat upgrade/`update` (sama seperti baris DB). Sqlite: query DB
-  (`placeholder=0`, `LIMIT limit+1`), pending ikut dengan seq virtual di belakang semua baris DB.
-- Warm cache (O5): `SqliteMessageStore.open()` mengisi cache dengan ≤`maxMessagesPerChat` terbaru per chat,
-  total ≤`maxStoredMessages` (window `row_number()` di index `(chat_jid,ts,seq)`, payload hanya baris terpilih).
-- `MiawClient`: opsi `messageStore: "memory"|"sqlite"` (default memory); constructor throw
-  `MessageStoreUnavailableError` bila sqlite dan Node <22.13; field `messageStore: MessageStore` +
-  `createMessageStore()` + getter `memoryStore`. `connect`: sqlite → `open()`, memory → `loadMessagesFromFile()`;
-  `MessageStoreUnavailableError` → `disconnected` + `error`, tanpa `scheduleReconnect`. `onError` store →
-  log `code` + emit `error` (hanya bila ada listener: dipanggil dari dalam `put`). Checkpoint JSON
-  (`saveMessagesToFile`/`persistMessagesThrough`/snapshot/load) hanya saat memory. History sync dibungkus
-  `transaction()`. `invalidateSessionData` → `destroy()` lalu store baru (sqlite: belum open sampai `connect`).
-- `getChatMessages(jid, {limit,before}?)`: tanpa opsi = isi cache (tidak berubah); dengan opsi = `page`,
-  `limit` clamp 1..500 (trunc), default 50, + `nextCursor`; cursor salah → `success:false`.
-- `getStoredMessage(id, chatJidOrPhone?)` (publik, sinkron): `findMessages` (seluruh store), filter chat persis
-  lalu alias @lid (`mayBelongToChat`), salinan dangkal (O6).
-- CLI: `media download` → `getStoredMessage`; `get messages --limit N` → `getChatMessages(jid,{limit})` (kini
-  N **terbaru** dari seluruh store, dulu N pertama dari cache), total dari `getMessageCounts()`.
-- Export: `FetchChatMessagesOptions`, `MessageStoreError`, `MessageStoreUnavailableError`,
-  `MessageStoreErrorCode`, `isSqliteSupported`. `FetchChatMessagesResult.nextCursor`.
-- Bukti: `tests/unit` 31 suite / 578 test hijau, `tsc` + `npm run lint` + `npm run build` bersih, `dist`
-  tanpa import statis `node:sqlite`.
+- Interface `MessageStore.prune(before: number /* unix detik */): Promise<number>` — buang semua pesan
+  ts < before (placeholder + poll ikut), return jumlah terhapus.
+- Memory: prune sungguhan (sinkron, dibungkus Promise) — dipakai sebagai cache sqlite; client **tidak**
+  memanggilnya di mode memory (batas jumlah #15 tetap).
+- Sqlite: cache + pending di-prune sinkron di awal (sebelum chunk pertama), lalu
+  `DELETE … WHERE seq IN (SELECT seq … WHERE ts < ? LIMIT 5000)` berulang, `setImmediate` antar chunk,
+  berhenti bila store di-close di tengah, lalu `PRAGMA incremental_vacuum`. Gagal → `reportFailure`, tidak throw.
+  Field privat `migrating` (selalu false) → prune return 0; T9 yang menyetelnya.
+- `MiawClient`: opsi `messageRetentionDays` (default 90 = `CACHE_CONFIG.MESSAGE_RETENTION_DAYS`, tak valid → 90,
+  `0` = off). `connect` sqlite: `open()` → `startMessageRetention()` = prune sekarang + `setInterval` 1 jam
+  `unref` (`TIMEOUTS.MESSAGE_RETENTION_INTERVAL`), timer dibuat sekali, dihapus di `performDispose`.
+  Prune berantai di `messageRetentionRun` (satu per satu, error → log warn). `setMessageRetentionDays(n)`
+  publik: `RangeError` bila bukan integer ≥0, lalu prune langsung (return Promise). `RuntimeOptions.messageRetentionDays`
+  di get/setRuntimeOptions (validasi sebelum key lain diubah).
+- Keputusan baru: Decisions log plan.md baris T8 (memory prune sungguhan, `put` tidak menolak ts lama,
+  setter langsung prune).
+- Bukti: `tests/unit` 31 suite / 593 test hijau, `tsc --noEmit`, `npm run lint`, `npm run build` bersih,
+  `dist` tanpa import statis `node:sqlite`.
 
-## 2. File berubah (commit `c18a1d1`)
+## 2. File berubah (commit `2469f8b`)
 
-- `src/utils/message-store.ts` — `page`, `MessagePage`/`PageOptions`/`MessagePosition`, cursor helper.
-- `src/utils/memory-message-store.ts` — `page` + `seq` WeakMap.
-- `src/utils/sqlite-message-store.ts` — `page`, warm cache di `open()`, statement `page`/`warm`.
-- `src/client/MiawClient.ts` — opsi/flag, lifecycle open/destroy, transaction, paging, `getStoredMessage`.
-- `src/types/index.ts`, `src/index.ts` — opsi, tipe, export.
-- `src/cli/commands/get.ts`, `src/cli/commands/media.ts` — `--limit` paging, `getStoredMessage`.
-- `tests/unit/message-store-contract.test.ts` — paging + cursor kedua impl.
-- `tests/unit/sqlite-message-store.test.ts` — warm cache, paging melewati cache, pending di paging.
-- `tests/unit/message-store-client.test.ts` — baru: flag, Node lama, open saat connect, DB korup tanpa
-  reconnect, transaksi history, paging/clamp/cursor salah, `getStoredMessage` (+@lid, salinan), clearSession; kedua mode.
+- `src/utils/message-store.ts` — `prune` di interface.
+- `src/utils/memory-message-store.ts` — `prune`.
+- `src/utils/sqlite-message-store.ts` — `PRUNE_CHUNK`, statement `prune`, `migrating`, `prune()`.
+- `src/client/MiawClient.ts` — opsi, `startMessageRetention`/`runMessageRetention`/`setMessageRetentionDays`,
+  timer di dispose, runtime options.
+- `src/constants/cache.ts`, `src/constants/timeouts.ts`, `src/types/index.ts` — default, interval, tipe.
+- `tests/unit/message-store-contract.test.ts` — prune konsisten di semua baca (kedua impl), prune setelah close.
+- `tests/unit/sqlite-message-store.test.ts` — chunk >5000 + `chat_counts` = GROUP BY, vacuum, cache, pending,
+  close di tengah, `migrating`.
+- `tests/unit/message-store-client.test.ts` — `makeClient` default `messageRetentionDays: 0` (pesan test ts 1970);
+  default/validasi, prune saat open + timer unref, setter langsung prune, 0 = off, runtime options, memory diabaikan, dispose.
 - `tasks/{HANDOFF,plan,todo}.md`.
 
 ## 3. Keputusan
@@ -52,7 +47,10 @@ Decisions log baris T7 (paging = metode `page`, `close()` di `dispose` + cek epo
 
 ## 4. Setengah jalan / masalah diketahui
 
-- Tidak ada test gagal. Interface belum punya `prune` (T8).
+- Tidak ada test gagal.
+- miaw-api belum tahu `RuntimeOptions.messageRetentionDays` (schema respons runtime options bisa menolak
+  field baru) → T10 (O7, 4 schema).
+- Prune saat disk penuh: DELETE bisa gagal → hanya dilaporkan sekali per episode (`failing`), dicoba lagi jam berikutnya.
 - `dispose()` belum `close()` store (`src/client/MiawClient.ts:1935` `performDispose`), `handlePollVote`
   belum cek `persistenceEpoch` (`src/client/MiawClient.ts:2691`, Remediasi 9) → T10.
 - Setelah `clearSession()` mode sqlite, store baru belum terbuka (`src/client/MiawClient.ts:4244`): `put` =
@@ -70,22 +68,25 @@ Decisions log baris T7 (paging = metode `page`, `close()` di `dispose` + cek epo
 - Masalah lama tetap: Node PROD belum diverifikasi (sebelum T16); checkout miaw-api `fix/core-8-message-store-shutdown`;
   PR #15 belum dibuka; PR #14 masih open.
 
-## 5. Next task: T8 — retensi + incremental vacuum
+## 5. Next task: T9 — migrasi `messages.json` → SQLite
 
-Langkah pertama:
-1. `prune(olderThanSec)` di interface: sqlite `DELETE … WHERE seq IN (SELECT seq … WHERE ts < ? LIMIT 5000)`
-   berulang, `setImmediate` antar chunk, lalu `PRAGMA incremental_vacuum`; memory no-op. Cache ikut dibuang
-   dan baca dari cache menolak ts < cutoff aktif (Remediasi 8).
-2. Opsi `messageRetentionDays` (default 90, `0` = off) + timer `unref` per instance (tiap 1 jam + sekali
-   setelah open); `setMessageRetentionDays(n)` + `RuntimeOptions.messageRetentionDays` (validasi integer ≥0).
-3. Status `migrating` menahan prune (dipakai T9) — cukup hook/flag.
+Lihat plan.md Remediasi T4 butir 7 + plan-review-1.md (O1/O3a/D2/D8). Langkah pertama:
+1. Saat `open()` sqlite dan ada `messages.json` dan/atau `messages.json.untrimmed` (`src/client/MiawClient.ts:4693`)
+   → impor **union** (`messages.json` dulu, lalu `.untrimmed`) lewat `put` (dedup + upgrade placeholder),
+   transaksi per 5000 pesan + `meta.migration_progress` (posisi byte per file), resume dari progress.
+   Reader async resumable (posisi byte + state parser; kini `readMessageStoreFile` sinkron di
+   `src/utils/message-store.ts`), yield antar batch. File asli **tidak** di-rename; `meta.migrated_json` =
+   size+mtime keduanya → file berubah diimpor ulang (dedup).
+2. Field `migrating` di `SqliteMessageStore` = true selama migrasi (prune sudah menunggu); `destroy`/`close`
+   menunggu batch berjalan lalu berhenti; `connect` await migrasi sebelum `makeWASocket` (invarian + test).
+3. Maks 2 migrasi bersamaan per proses (D8); progress di-log.
 
-Acceptance: setelah prune/ubah retensi `get`/`list`/`page`/`counts` langsung konsisten (kedua mode),
-`chat_counts` = GROUP BY setelah prune, `tests/unit` hijau, build + lint bersih.
+Acceptance: migrasi union benar (dedup, placeholder di-upgrade), resume setelah kill di tengah, file
+berubah diimpor ulang, prune tertahan selama migrasi, `tests/unit` hijau, build + lint bersih.
 
 ## 6. Perintah test
 
-Modul tersentuh T7 (cepat):
+Modul tersentuh T7/T8 (cepat):
 
 ```bash
 NODE_OPTIONS='--experimental-vm-modules' npx jest --runInBand tests/unit/message-store-contract.test.ts \
