@@ -11,6 +11,64 @@ const THUMBNAIL_KEYS = new Set(["jpegThumbnail", "pngThumbnail", "thumbnail"]);
 /** Deep enough for a view-once media message quoted inside another one. */
 const THUMBNAIL_SEARCH_DEPTH = 12;
 
+export type PutResult = "inserted" | "upgraded" | "duplicate";
+
+export interface StoredMessageMatch {
+  chatJid: string;
+  message: MiawMessage;
+}
+
+/** Where `MiawClient` keeps the messages it has seen. */
+export interface MessageStore {
+  /** Store a message, deduplicated by id within its chat */
+  put(message: MiawMessage): PutResult;
+  get(chatJid: string, id: string): MiawMessage | undefined;
+  /** Every stored message with this id, whatever its chat */
+  findMessages(query: { id: string; fromMe?: boolean }): StoredMessageMatch[];
+  /** Replace a stored message; @returns whether it was stored */
+  update(chatJid: string, id: string, fn: (message: MiawMessage) => MiawMessage): boolean;
+  /** The chat's messages that are not placeholders */
+  list(chatJid: string): MiawMessage[];
+  /** Keep a chat whose older history was just loaded from being trimmed */
+  hold(chatJid: string): void;
+  oldest(chatJid: string): MiawMessage | undefined;
+  newest(chatJid: string): MiawMessage | undefined;
+  /** Messages per chat, placeholders not counted */
+  counts(): Map<string, number>;
+  stats(): { chats: number; messages: number };
+  clear(): void;
+}
+
+const PLACEHOLDER_STUB_TYPES = new Set<unknown>([
+  2,
+  39,
+  75,
+  "CIPHERTEXT",
+  "E2E_ENCRYPTED",
+  "E2E_ENCRYPTED_NOW",
+]);
+
+/**
+ * Whether a message is only the stub of one that could not be decrypted yet;
+ * the real message replaces it when it arrives.
+ */
+export function isPlaceholderMessage(message: MiawMessage): boolean {
+  if (message.type !== "unknown" || message.text || message.media) {
+    return false;
+  }
+
+  const rawMessage = message.raw?.message;
+  if (
+    rawMessage &&
+    typeof rawMessage === "object" &&
+    Object.keys(rawMessage).length > 0
+  ) {
+    return false;
+  }
+
+  return PLACEHOLDER_STUB_TYPES.has(message.raw?.messageStubType);
+}
+
 /** A stored timestamp read back from disk may not be a number. */
 function timestampOf(message: MiawMessage | null | undefined): number {
   const timestamp =

@@ -81,7 +81,7 @@ function makeClient(): {
   jest.spyOn(client, "saveLidMappingsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveChatsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveContactsToFile").mockImplementation(() => {});
-  client.messagesStore.clear();
+  client.messageStore.chats.clear();
 
   const handlers: Record<string, (arg: any) => any> = {};
   client.socket = {
@@ -282,7 +282,7 @@ describe("message-store persistence scheduling", () => {
     await jest.advanceTimersByTimeAsync(1000);
 
     const finalCount = Array.from(
-      ctx.client.messagesStore.values() as Iterable<unknown[]>
+      ctx.client.messageStore.chats.values() as Iterable<unknown[]>
     ).reduce((total, bucket) => total + bucket.length, 0);
     expect(finalCount).toBe(HISTORY_MESSAGE_COUNT);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
@@ -299,7 +299,7 @@ describe("message-store persistence scheduling", () => {
     await jest.advanceTimersByTimeAsync(1000);
 
     const bucket = Array.from(
-      ctx.client.messagesStore.values() as Iterable<Array<{ text?: string }>>
+      ctx.client.messageStore.chats.values() as Iterable<Array<{ text?: string }>>
     )[0];
     expect(bucket).toHaveLength(1);
     expect(bucket[0].text).toBe("benchmark payload");
@@ -339,8 +339,8 @@ describe("message-store atomic checkpoints", () => {
 
   function persistenceClient(): any {
     const client: any = new MiawClient({ instanceId, sessionPath });
-    client.messagesStore.clear();
-    client.messageIdIndex.clear();
+    client.messageStore.chats.clear();
+    client.messageStore.idIndex.clear();
     return client;
   }
 
@@ -399,7 +399,7 @@ describe("message-store atomic checkpoints", () => {
   it("writes compact JSON atomically and reloads the same schema", async () => {
     const client = persistenceClient();
     store(client, "A");
-    const stored = client.messagesStore.values().next().value[0];
+    const stored = client.messageStore.chats.values().next().value[0];
     stored.raw = {
       optional: undefined,
       nonFinite: Number.NaN,
@@ -408,7 +408,7 @@ describe("message-store atomic checkpoints", () => {
     stored.toJSON = function (key: string) {
       return { ...this, serializedArrayIndex: key };
     };
-    const expectedPayload = JSON.stringify(Object.fromEntries(client.messagesStore));
+    const expectedPayload = JSON.stringify(Object.fromEntries(client.messageStore.chats));
 
     await client.flushMessagesToFile();
 
@@ -435,7 +435,7 @@ describe("message-store atomic checkpoints", () => {
     for (let index = 0; index <= 100; index++) {
       store(client, `BATCH-${index}`);
     }
-    const firstMessage = client.messagesStore.values().next().value[100];
+    const firstMessage = client.messageStore.chats.values().next().value[100];
     firstMessage.raw = { message: {}, pollUpdates: [] };
 
     let releaseSerialization!: () => void;
@@ -456,7 +456,7 @@ describe("message-store atomic checkpoints", () => {
 
     const firstFlush = client.flushMessagesToFile();
     await serializationYielded;
-    const bucket = client.messagesStore.values().next().value;
+    const bucket = client.messageStore.chats.values().next().value;
     bucket[100] = {
       ...firstMessage,
       raw: { ...firstMessage.raw, pollUpdates: [{ vote: "LATER" }] },
@@ -1142,8 +1142,8 @@ describe("message-store atomic checkpoints", () => {
       JSON.parse(readFileSync(messagesPath(), "utf8"))
     )[0] as Array<{ id: string }>;
     expect(stored.map((message) => message.id)).toEqual(["NEW"]);
-    expect(client.messagesStore.size).toBe(1);
-    expect(client.messageIdIndex.size).toBe(1);
+    expect(client.messageStore.chats.size).toBe(1);
+    expect(client.messageStore.idIndex.size).toBe(1);
     expect(client.currentMessageRevision).toBe(1);
     expect(client.persistedMessageRevision).toBe(1);
   });
@@ -1202,8 +1202,8 @@ describe("message-store atomic checkpoints", () => {
       textMessage("SECOND", 0)
     );
 
-    expect(client.messagesStore.size).toBe(0);
-    expect(client.messageIdIndex.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
+    expect(client.messageStore.idIndex.size).toBe(0);
     expect(client.currentMessageRevision).toBe(0);
     expect(existsSync(messagesPath())).toBe(false);
   });
@@ -1244,7 +1244,7 @@ describe("message-store atomic checkpoints", () => {
     await upsert;
 
     expect(addMapping).not.toHaveBeenCalled();
-    expect(client.messagesStore.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
     expect(existsSync(messagesPath())).toBe(false);
   });
 
@@ -1280,7 +1280,7 @@ describe("message-store atomic checkpoints", () => {
     releaseResolution();
     await upsert;
 
-    expect(client.messagesStore.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
     expect(client.currentMessageRevision).toBe(0);
     expect(existsSync(messagesPath())).toBe(false);
   });
@@ -1295,7 +1295,7 @@ describe("message-store atomic checkpoints", () => {
     client.clearSession();
 
     expect(existsSync(messagesPath())).toBe(false);
-    expect(client.messagesStore.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
     expect(client.currentMessageRevision).toBe(0);
     expect(client.persistedMessageRevision).toBe(0);
   });
@@ -1308,8 +1308,8 @@ describe("message-store atomic checkpoints", () => {
     await client.logout();
 
     expect(clear).toHaveBeenCalledTimes(1);
-    expect(client.messagesStore.size).toBe(0);
-    expect(client.messageIdIndex.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
+    expect(client.messageStore.idIndex.size).toBe(0);
     expect(client.currentMessageRevision).toBe(0);
   });
 
@@ -1328,8 +1328,8 @@ describe("message-store atomic checkpoints", () => {
 
     expect(clear).toHaveBeenCalledTimes(1);
     expect(client.socket).toBeNull();
-    expect(client.messagesStore.size).toBe(0);
-    expect(client.messageIdIndex.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
+    expect(client.messageStore.idIndex.size).toBe(0);
     expect(client.currentMessageRevision).toBe(0);
   });
 

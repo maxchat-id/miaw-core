@@ -1,6 +1,7 @@
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { Session } from "node:inspector";
 import { MiawClient } from "../../src/client/MiawClient.js";
+import { buildMessageIdIndex } from "../../src/utils/memory-message-store.js";
 
 const HISTORY_MESSAGE_COUNT = 10_000;
 const CHAT_COUNT = 500;
@@ -114,7 +115,7 @@ function createBenchmarkClient(): {
   client.saveLidMappingsToFile = () => {};
   client.saveChatsToFile = () => {};
   client.saveContactsToFile = () => {};
-  client.messagesStore.clear();
+  client.messageStore.chats.clear();
   client.socket = {
     ev: {
       on: (event: string, handler: (argument: any) => any) => {
@@ -150,17 +151,17 @@ function preseed(client: any, skewed: boolean): void {
     buckets.set(jid, bucket);
   }
 
-  client.messagesStore = buckets;
-  client.messageIdIndex = new Map(
+  client.messageStore.chats = buckets;
+  client.messageStore.idIndex = new Map(
     Array.from(buckets, ([jid, messages]) => [
       jid,
-      client.buildMessageIdIndex(messages),
+      buildMessageIdIndex(messages),
     ])
   );
 }
 
 function messageCount(client: any): number {
-  return Array.from(client.messagesStore.values() as Iterable<unknown[]>).reduce(
+  return Array.from(client.messageStore.chats.values() as Iterable<unknown[]>).reduce(
     (total, bucket) => total + bucket.length,
     0
   );
@@ -256,7 +257,7 @@ async function measure(
     finalMessageCount: messageCount(context.client),
   };
 
-  context.client.messagesStore.clear();
+  context.client.messageStore.chats.clear();
   return result;
 }
 

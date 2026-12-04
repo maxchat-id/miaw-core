@@ -121,7 +121,7 @@ function makeClient(): {
   const client: any = new MiawClient({ instanceId: "test-msg-store" });
   jest.spyOn(client, "saveMessagesToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveLidMappingsToFile").mockImplementation(() => {});
-  client.messagesStore.clear();
+  client.messageStore.chats.clear();
 
   const handlers: Record<string, (arg: any) => any> = {};
   client.socket = {
@@ -165,14 +165,14 @@ describe("storeMessage (dedup)", () => {
     const { client } = makeClient();
     const result = client.storeMessage({ ...base, id: "A", text: "hi", timestamp: 1 });
     expect(result).toBe("inserted");
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
   });
 
   it("returns duplicate and does not replace meaningful same-id content", () => {
     const { client } = makeClient();
     expect(client.storeMessage({ ...base, id: "A", text: "hi", timestamp: 1 })).toBe("inserted");
     expect(client.storeMessage({ ...base, id: "A", text: "changed", timestamp: 2 })).toBe("duplicate");
-    const stored = client.messagesStore.get(CHAT_A);
+    const stored = client.messageStore.chats.get(CHAT_A);
     expect(stored).toHaveLength(1);
     expect(stored[0].text).toBe("hi"); // original kept, not overwritten
   });
@@ -181,7 +181,7 @@ describe("storeMessage (dedup)", () => {
     const { client } = makeClient();
     client.storeMessage({ ...base, id: "A", timestamp: 1 });
     client.storeMessage({ ...base, id: "B", timestamp: 2 });
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(2);
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(2);
   });
 
   it("indexes the first occurrence of each non-empty id", () => {
@@ -190,7 +190,7 @@ describe("storeMessage (dedup)", () => {
     client.storeMessage({ ...base, id: "B", timestamp: 2 });
     client.storeMessage({ ...base, id: "A", timestamp: 3 });
 
-    expect(Array.from(client.messageIdIndex.get(CHAT_A).entries())).toEqual([
+    expect(Array.from(client.messageStore.idIndex.get(CHAT_A).entries())).toEqual([
       ["A", 0],
       ["B", 1],
     ]);
@@ -200,8 +200,8 @@ describe("storeMessage (dedup)", () => {
     const { client } = makeClient();
     client.storeMessage({ ...base, id: "", timestamp: 1 });
     client.storeMessage({ ...base, id: "", timestamp: 2 });
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(2);
-    expect(client.messageIdIndex.get(CHAT_A)).toEqual(new Map());
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(2);
+    expect(client.messageStore.idIndex.get(CHAT_A)).toEqual(new Map());
   });
 });
 
@@ -281,13 +281,13 @@ describe("messages.upsert capture", () => {
     emitted[0].from = CHAT_B;
     await emitUpsert("notify", textMsg("IN1", CHAT_A, false, "redelivered"));
 
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
-    expect(client.messagesStore.get(CHAT_A)[0]).toMatchObject({
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.chats.get(CHAT_A)[0]).toMatchObject({
       id: "IN1",
       from: CHAT_A,
       text: "hi",
     });
-    expect(client.messageIdIndex.get(CHAT_A).get("IN1")).toBe(0);
+    expect(client.messageStore.idIndex.get(CHAT_A).get("IN1")).toBe(0);
   });
 
   it("returns shallow copies from getChatMessages", async () => {
@@ -300,8 +300,8 @@ describe("messages.upsert capture", () => {
 
     const second = await client.getChatMessages(CHAT_A);
     expect(second.messages[0]).toMatchObject({ id: "IN1", from: CHAT_A });
-    expect(second.messages[0]).not.toBe(client.messagesStore.get(CHAT_A)[0]);
-    expect(client.messageIdIndex.get(CHAT_A).get("IN1")).toBe(0);
+    expect(second.messages[0]).not.toBe(client.messageStore.chats.get(CHAT_A)[0]);
+    expect(client.messageStore.idIndex.get(CHAT_A).get("IN1")).toBe(0);
   });
 
   it("stores and emits an inbound message from the offline backlog (type 'append')", async () => {
@@ -335,8 +335,8 @@ describe("messages.upsert capture", () => {
 
     const publicMessages = await client.getChatMessages(CHAT_A);
     expect(publicMessages.messages).toEqual([]);
-    expect(publicMessages.messages).not.toBe(client.messagesStore.get(CHAT_A));
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
+    expect(publicMessages.messages).not.toBe(client.messageStore.chats.get(CHAT_A));
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
     expect(client.getMessageCounts().get(CHAT_A)).toBe(0);
     expect(emitted).toEqual([]);
   });
@@ -387,7 +387,7 @@ describe("messages.upsert capture", () => {
 
     const firstPublicView = await client.getChatMessages(CHAT_A);
     expect(firstPublicView.messages).toEqual([]);
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
 
     await emitUpsert("notify", textMsg("same-id", CHAT_A, false, "complete"));
 
@@ -398,8 +398,8 @@ describe("messages.upsert capture", () => {
       type: "text",
       text: "complete",
     });
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
-    expect(client.messageIdIndex.get(CHAT_A).get("same-id")).toBe(0);
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.idIndex.get(CHAT_A).get("same-id")).toBe(0);
     expect(client.saveMessagesToFile).toHaveBeenCalledTimes(2);
     expect(emitted).toHaveLength(1);
   });
@@ -442,8 +442,8 @@ describe("messages.upsert capture", () => {
       textMsg("history-id", CHAT_A, false, "history")
     );
 
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
-    expect(client.messagesStore.get(CHAT_A)[0].text).toBe("history");
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.chats.get(CHAT_A)[0].text).toBe("history");
     expect(client.saveMessagesToFile).toHaveBeenCalledTimes(1);
     expect(emitted).toEqual([]);
   });
@@ -491,15 +491,15 @@ describe("message-store disk hydration", () => {
 
     client.loadMessagesFromFile();
 
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(3);
-    expect(Array.from(client.messageIdIndex.get(CHAT_A).entries())).toEqual([
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(3);
+    expect(Array.from(client.messageStore.idIndex.get(CHAT_A).entries())).toEqual([
       ["A", 0],
     ]);
-    expect(client.messageIdIndex.has("ignored")).toBe(false);
+    expect(client.messageStore.idIndex.has("ignored")).toBe(false);
     expect(client.storeMessage({ ...base, id: "A", timestamp: 4 })).toBe(
       "duplicate"
     );
-    expect(client.messagesStore.get(CHAT_A)[0].text).toBe("first");
+    expect(client.messageStore.chats.get(CHAT_A)[0].text).toBe("first");
   });
 
   it("upgrades a disk-loaded placeholder at its indexed position", () => {
@@ -525,9 +525,9 @@ describe("message-store disk hydration", () => {
         timestamp: 2,
       })
     ).toBe("upgraded");
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
-    expect(client.messagesStore.get(CHAT_A)[0].text).toBe("complete");
-    expect(client.messageIdIndex.get(CHAT_A).get("A")).toBe(0);
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.chats.get(CHAT_A)[0].text).toBe("complete");
+    expect(client.messageStore.idIndex.get(CHAT_A).get("A")).toBe(0);
   });
 
   it.each([
@@ -540,8 +540,8 @@ describe("message-store disk hydration", () => {
 
     client.loadMessagesFromFile();
 
-    expect(client.messagesStore.get(CHAT_A)).toHaveLength(1);
-    expect(client.messagesStore.get(CHAT_A)[0].id).toBe("CURRENT");
-    expect(client.messageIdIndex.get(CHAT_A).get("CURRENT")).toBe(0);
+    expect(client.messageStore.chats.get(CHAT_A)).toHaveLength(1);
+    expect(client.messageStore.chats.get(CHAT_A)[0].id).toBe("CURRENT");
+    expect(client.messageStore.idIndex.get(CHAT_A).get("CURRENT")).toBe(0);
   });
 });

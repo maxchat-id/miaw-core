@@ -47,7 +47,7 @@ describe("v1.7.0 chat management", () => {
     it("archiveChat sends { archive:true, lastMessages } with the stored last message", async () => {
       const client = makeConnectedClient();
       const key = { id: "M1", remoteJid: JID, fromMe: false };
-      client.messagesStore.set(JID, [
+      client.messageStore.chats.set(JID, [
         { id: "M1", timestamp: 1, raw: { key, messageTimestamp: 1710 } },
       ]);
 
@@ -110,7 +110,7 @@ describe("v1.7.0 chat management", () => {
   describe("markRead / clear / delete (need lastMessages)", () => {
     const seed = (client: any) => {
       const key = { id: "M1", remoteJid: JID, fromMe: false };
-      client.messagesStore.set(JID, [
+      client.messageStore.chats.set(JID, [
         { id: "M1", timestamp: 1, raw: { key, messageTimestamp: 99 } },
       ]);
       return key;
