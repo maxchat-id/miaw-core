@@ -60,6 +60,35 @@ describe("v1.7.0 chat management", () => {
       );
     });
 
+    it("archiveChat uses the newest message even when an older one was stored after it", async () => {
+      const client = makeConnectedClient();
+      const message = (id: string, timestamp: number) => ({
+        id,
+        from: JID,
+        fromMe: false,
+        type: "text",
+        text: id,
+        timestamp,
+        raw: { key: { id, remoteJid: JID, fromMe: false }, messageTimestamp: timestamp },
+      });
+      // Live messages, then an older page from Load Older; two share a second.
+      client.storeMessage(message("LIVE-1", 200), false);
+      client.storeMessage(message("LIVE-2", 200), false);
+      client.storeMessage(message("OLD", 100), false);
+
+      await client.archiveChat(JID);
+
+      expect(chatModifyMock).toHaveBeenCalledWith(
+        {
+          archive: true,
+          lastMessages: [
+            { key: { id: "LIVE-2", remoteJid: JID, fromMe: false }, messageTimestamp: 200 },
+          ],
+        },
+        JID
+      );
+    });
+
     it("unarchiveChat sends { archive:false } and falls back to [] with no stored message", async () => {
       const client = makeConnectedClient();
       await client.unarchiveChat(JID);

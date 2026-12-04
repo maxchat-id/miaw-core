@@ -10,6 +10,7 @@ import {
   dropOldestMessages,
   isPlaceholderMessage,
   newestMessages,
+  timestampOf,
   type MessageStore,
   type PutResult,
   type StoredMessageMatch,
@@ -139,10 +140,22 @@ export class MemoryMessageStore implements MessageStore {
     return oldest;
   }
 
-  /** The last stored message of a chat. */
+  /**
+   * The message with the highest timestamp; among equal timestamps the one
+   * stored last. Not simply the last one stored: Load Older stores older
+   * messages after the newer ones.
+   */
   newest(chatJid: string): MiawMessage | undefined {
-    const bucket = this.chats.get(chatJid);
-    return bucket && bucket.length > 0 ? bucket[bucket.length - 1] : undefined;
+    let newest: MiawMessage | undefined;
+    let newestTimestamp = -Infinity;
+    for (const message of this.chats.get(chatJid) ?? []) {
+      const timestamp = timestampOf(message);
+      if (timestamp >= newestTimestamp) {
+        newestTimestamp = timestamp;
+        newest = message;
+      }
+    }
+    return newest;
   }
 
   /** Messages per chat, placeholders not counted. */

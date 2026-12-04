@@ -70,7 +70,7 @@ export function isPlaceholderMessage(message: MiawMessage): boolean {
 }
 
 /** A stored timestamp read back from disk may not be a number. */
-function timestampOf(message: MiawMessage | null | undefined): number {
+export function timestampOf(message: MiawMessage | null | undefined): number {
   const timestamp =
     message && typeof message === "object" ? Number(message.timestamp) : NaN;
   return Number.isFinite(timestamp) ? timestamp : 0;
