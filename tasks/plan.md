@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. Berikutnya T11.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). Berikutnya T12.
 
 ## Goal
 
@@ -253,6 +253,22 @@ dev-mis dengan `MESSAGE_STORE=sqlite` → QA AC #16 → PROD dengan flag off dul
 persetujuan lead. Rollback = flag `memory` (memuat `messages.json` saat migrasi; pesan setelahnya
 hanya di DB — lihat Remediasi butir 7).
 
+## Hasil T11 (2026-12-05, Node 24.22.1 lokal)
+
+Script: `tests/performance/sqlite-message-store.t11.ts` (`crash` / `migrate` / `soak`, jalankan dengan
+`node --expose-gc --import tsx`). Pesan sintetis grup ±1,4 KB termasuk `raw`.
+
+- **Crash (kill -9):** 20 ronde SIGKILL child saat `put` → 0 pesan ter-commit hilang, `integrity_check` ok,
+  open ulang tanpa error. 5 ronde migrasi 60k pesan di-kill berulang di tengah → resume, total akhir tepat 60.000.
+- **Migrasi `messages.json` 154,8 MB (115.060 pesan, 2000 chat), batch 1000:** 4,6 s (±25k pesan/s), DB 240 MB,
+  heap puncak +67 MB, RSS puncak +66 MB, lag p50 26 ms / **p99 38 ms** / max 38 ms (AC < 100 ms ✅).
+  Batch 5000 (sebelum): 5,3 s, p99 178 ms ❌.
+- **Instance lain saat migrasi:** open+warm store 20k pesan 128 ms vs baseline 145 ms tanpa migrasi → tidak
+  terblokir migrasi. Catatan: warm cache (≤10k pesan) sendiri blok sinkron ±145 ms per open → bahan T12.
+- **Soak 60 menit:** 797k `put` (±220/s, 70% ke 5 grup), prune tiap 30 s (706k terhapus), store plateau 90k pesan,
+  DB 191 MB. RSS naik sampai menit 16 (224 MB) lalu datar 224–225 MB s/d menit 60; heap 23 MB tetap; lag p99 18 ms.
+  ✅ Stabil.
+
 ## Decisions log
 
 | Tanggal | Keputusan | Alasan |
@@ -302,3 +318,5 @@ hanya di DB — lihat Remediasi butir 7).
 | 2026-12-05 | T10 miaw-api: shutdown tidak diubah — `InstanceManager.dispose` sudah `client.dispose()` semua client → DB tertutup lewat core | Hindari jalur close kedua |
 | 2026-12-05 | T10 miaw-api: paging route (`limit`/`before`/`nextCursor` di `basic-gets.ts`, `v2/chats.ts`, Remediasi 1) **belum** dikerjakan — tidak ada di daftar T10 | User 2026-12-05: dikerjakan sebelum CP1, sesi berikutnya |
 | 2026-12-05 | T10b: query `limit` tanpa default di schema (default 50 dari core saat `before` saja); tanpa keduanya = cache; v2 `data.nextCursor` selalu ada (`null` di halaman akhir, pola catalog/newsletters); v1 meneruskan `result` apa adanya; cursor asing → core `success:false` → 400 | Default di schema akan membuat `limit` selalu ada → semantik lama rusak |
+| 2026-12-05 | T11: `MIGRATION_BATCH` 5000 → **1000** (revisi D2; test resume: sisa 2000 → 500 agar tetap < 1 batch) | Batch 5000 = commit sinkron ~170 ms → lag p99 178 ms (AC < 100 ms gagal). 1000 → p99 38 ms, waktu sama/lebih cepat; 500 → 41 ms, 250 → 30 ms. Pilihan user |
+| 2026-12-05 | T11: D8 (maks 2 migrasi bersamaan) **tetap** | Heap puncak 1 migrasi 150 MB = +67 MB → 2 bersamaan ±135 MB; waktu 4,6 s/150 MB → antrean pendek |
