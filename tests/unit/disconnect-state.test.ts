@@ -173,8 +173,8 @@ describe("handleDisconnect connection state", () => {
 
   it("reports loggedOut as disconnected and invalidates message state", () => {
     const client = makeClient();
-    client.messagesStore.set("old@s.whatsapp.net", [{ id: "OLD" }]);
-    client.messageIdIndex.set("old@s.whatsapp.net", new Map([["OLD", 0]]));
+    client.messageStore.chats.set("old@s.whatsapp.net", [{ id: "OLD" }]);
+    client.messageStore.idIndex.set("old@s.whatsapp.net", new Map([["OLD", 0]]));
     client.currentMessageRevision = 1;
     client.messageCheckpointTimer = setTimeout(() => {}, 10_000);
 
@@ -183,8 +183,8 @@ describe("handleDisconnect connection state", () => {
     expect(shouldReconnect).toBe(false);
     expect(client.connectionState).toBe("disconnected");
     expect(client.authHandler.clearSession).toHaveBeenCalledTimes(1);
-    expect(client.messagesStore.size).toBe(0);
-    expect(client.messageIdIndex.size).toBe(0);
+    expect(client.messageStore.chats.size).toBe(0);
+    expect(client.messageStore.idIndex.size).toBe(0);
     expect(client.currentMessageRevision).toBe(0);
     expect(client.messageCheckpointTimer).toBeNull();
     expect(client.persistenceEpoch).toBe(1);

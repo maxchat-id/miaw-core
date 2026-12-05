@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`messageStore: "sqlite"`** keeps every message in
+  `{sessionPath}/{instanceId}/messages.db` (Node.js >= 22.13, `node:sqlite`).
+  Memory stays bounded: the `maxMessagesPerChat` / `maxStoredMessages` limits
+  only apply to the in-memory cache in front of the database, and no file is
+  rewritten as messages arrive. Default stays `"memory"`.
+- **`messageRetentionDays`** (default 90, `0` = keep all): the `sqlite` store
+  deletes older messages when it opens and every hour after.
+  `setMessageRetentionDays()` and `setRuntimeOptions({ messageRetentionDays })`
+  change it without reconnecting.
+- **`getChatMessages(jid, { limit, before })`** pages through every stored
+  message (both stores): `limit` 1..500 (default 50), `before` = the
+  `nextCursor` of the previous page. Without options it still returns what is
+  held in memory. CLI `get messages --limit N` uses it.
+- **`getStoredMessage(id, chatJid?)`** returns a copy of one stored message from
+  the whole store.
+- `MessageStoreUnavailableError` and the error codes
+  `MESSAGE_STORE_UNAVAILABLE` / `MESSAGE_STORE_WRITE_FAILED`.
+
+### Changed
+
+- With `sqlite`, the first `connect()` imports `messages.json` and
+  `messages.json.untrimmed` (union, batches of 1000, at most two instances at
+  once, resumable). The files are not renamed, so `messageStore: "memory"`
+  still loads them. `logout()` / `clearSession()` delete `messages.db`;
+  `dispose()` only closes it.
+- `getLastMessages()` returns the newest message by timestamp in both stores,
+  also after `loadMoreMessages()` put older ones after it.
+
 ### Fixed
 
 - **The message store no longer grows without limit.** Every message ever

@@ -81,7 +81,7 @@ function makeClient(): {
   jest.spyOn(client, "saveLidMappingsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveChatsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveContactsToFile").mockImplementation(() => {});
-  client.messagesStore.clear();
+  client.messageStore.chats.clear();
 
   const handlers: Record<string, (arg: any) => any> = {};
   const fetchMessageHistory = jest.fn<() => Promise<string>>().mockResolvedValue(SESSION);
@@ -163,8 +163,8 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory(older(3, LID), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 3, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(4);
-    expect(ctx.client.messagesStore.has(LID)).toBe(false);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(4);
+    expect(ctx.client.messageStore.chats.has(LID)).toBe(false);
     const res = await ctx.client.getChatMessages(PN);
     expect(res.messages.map((m: any) => m.id)).toEqual(expect.arrayContaining(["OLD0", "OLD1", "OLD2"]));
   });
@@ -177,7 +177,7 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory(older(2, GROUP, "G").map((m) => ({ ...m, key: { ...m.key, participant: PN } })), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 2, hasMore: true });
-    expect(ctx.client.messagesStore.get(GROUP)).toHaveLength(3);
+    expect(ctx.client.messageStore.chats.get(GROUP)).toHaveLength(3);
   });
 
   it.each([
@@ -202,7 +202,7 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory([textMsg("ANCHOR", LID, 2000), ...older(2, LID)], SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 2, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(3);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(3);
   });
 
   it("does not count a hidden placeholder as a loaded public message", async () => {
@@ -217,7 +217,7 @@ describe("loadMoreMessages on-demand answer", () => {
       messagesLoaded: 0,
       hasMore: true,
     });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
     expect((await ctx.client.getChatMessages(PN)).messages).toHaveLength(1);
   });
 
@@ -236,7 +236,7 @@ describe("loadMoreMessages on-demand answer", () => {
       messagesLoaded: 1,
       hasMore: true,
     });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
     expect((await ctx.client.getChatMessages(PN)).messages).toHaveLength(2);
   });
 
@@ -248,8 +248,8 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory(older(3, LID), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 3, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(4);
-    expect(ctx.client.messagesStore.has(LID)).toBe(false);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(4);
+    expect(ctx.client.messageStore.chats.has(LID)).toBe(false);
   });
 
   it("stores a PN answer for an @lid anchor in the requested PN chat", async () => {
@@ -260,7 +260,7 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory(older(2, PN), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 2, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(3);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(3);
   });
 
   it("leaves a message of another phone number in a 1:1 answer on the normal path", async () => {
@@ -271,8 +271,8 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory([...older(1, LID), textMsg("X1", OTHER_PN, 500)], SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 1, hasMore: true });
-    expect(ctx.client.messagesStore.get(OTHER_PN)).toHaveLength(1);
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(OTHER_PN)).toHaveLength(1);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
   });
 
   it("leaves a message of an @lid known as another chat on the normal path", async () => {
@@ -284,8 +284,8 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory([...older(1, LID), textMsg("X1", OTHER_LID, 500)], SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 1, hasMore: true });
-    expect(ctx.client.messagesStore.get(OTHER_PN)).toHaveLength(1);
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(OTHER_PN)).toHaveLength(1);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
   });
 
   it("leaves a group message in a 1:1 answer on the normal path", async () => {
@@ -296,8 +296,8 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory([...older(1, LID), textMsg("X1", GROUP, 500, { participant: PN })], SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 1, hasMore: true });
-    expect(ctx.client.messagesStore.get(GROUP)).toHaveLength(1);
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(GROUP)).toHaveLength(1);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
   });
 
   it("leaves a 1:1 message in a group answer on the normal path", async () => {
@@ -308,8 +308,8 @@ describe("loadMoreMessages on-demand answer", () => {
     ctx.emitHistory([...older(1, GROUP, "G"), textMsg("X1", LID, 500)], SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 1, hasMore: true });
-    expect(ctx.client.messagesStore.get(LID)).toHaveLength(1);
-    expect(ctx.client.messagesStore.get(GROUP)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(LID)).toHaveLength(1);
+    expect(ctx.client.messageStore.chats.get(GROUP)).toHaveLength(2);
   });
 
   it("reports a timeout with timedOut: true", async () => {
@@ -333,15 +333,15 @@ describe("loadMoreMessages on-demand answer", () => {
     await pending;
     ctx.emitHistory(older(2, LID), SESSION);
 
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(3);
-    expect(ctx.client.messagesStore.has(LID)).toBe(false);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(3);
+    expect(ctx.client.messageStore.chats.has(LID)).toBe(false);
     expect(ctx.client.pendingHistoryRequests.size).toBe(0);
   });
 
   it.each([
     ["not connected", (c: any) => (c.connectionState = "disconnected")],
-    ["empty store", (c: any) => c.messagesStore.clear()],
-    ["no raw message", (c: any) => delete c.messagesStore.get(PN)[0].raw],
+    ["empty store", (c: any) => c.messageStore.chats.clear()],
+    ["no raw message", (c: any) => delete c.messageStore.chats.get(PN)[0].raw],
   ])("fails without a history request when %s", async (_label, breakIt) => {
     const ctx = makeClient();
     seedAnchor(ctx.client, PN, LID);
@@ -374,7 +374,7 @@ describe("late answer window", () => {
     expect(ctx.client.pendingHistoryRequests.size).toBe(0);
 
     ctx.emitHistory(older(1, LID), SESSION);
-    expect(ctx.client.messagesStore.get(LID)).toHaveLength(1);
+    expect(ctx.client.messageStore.chats.get(LID)).toHaveLength(1);
   });
 });
 
@@ -411,7 +411,7 @@ describe("loadMoreMessages with an explicit anchor", () => {
     ctx.emitHistory(older(2, LID), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 2, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
   });
 
   it("does not take a message with the same id but the other fromMe", async () => {
@@ -465,7 +465,7 @@ describe("loadMoreMessages with an explicit anchor", () => {
     ctx.emitHistory(older(3, LID), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 3, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(4);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(4);
   });
 
   it("loads a chat whose bucket is empty", async () => {
@@ -476,7 +476,7 @@ describe("loadMoreMessages with an explicit anchor", () => {
     ctx.emitHistory(older(2, LID), SESSION);
 
     await expect(pending).resolves.toEqual({ success: true, messagesLoaded: 2, hasMore: true });
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(2);
   });
 
   it("still fails on an empty bucket without an anchor", async () => {
@@ -501,15 +501,15 @@ describe("history answer without a pending request", () => {
     const ctx = makeClient();
     ctx.emitHistory(older(2, LID));
 
-    expect(ctx.client.messagesStore.get(LID)).toHaveLength(2);
-    expect(ctx.client.messagesStore.has(PN)).toBe(false);
+    expect(ctx.client.messageStore.chats.get(LID)).toHaveLength(2);
+    expect(ctx.client.messageStore.chats.has(PN)).toBe(false);
   });
 
   it("keeps a late answer (session no longer pending) on the normal path", () => {
     const ctx = makeClient();
     ctx.emitHistory(older(1, LID), "expired-session");
 
-    expect(ctx.client.messagesStore.get(LID)).toHaveLength(1);
+    expect(ctx.client.messageStore.chats.get(LID)).toHaveLength(1);
   });
 });
 
@@ -522,7 +522,7 @@ describe("store writes", () => {
     const ctx = makeClient();
     ctx.emitHistory(older(5, PN));
 
-    expect(ctx.client.messagesStore.get(PN)).toHaveLength(5);
+    expect(ctx.client.messageStore.chats.get(PN)).toHaveLength(5);
     expect(ctx.save).toHaveBeenCalledTimes(1);
   });
 

@@ -4,7 +4,7 @@
  * Commands for fetching data (profile, contacts, groups, chats, messages, labels)
  */
 
-import { MiawClient } from "../../index.js";
+import { MiawClient, MessageHandler } from "../../index.js";
 import { ensureConnected } from "../utils/session.js";
 import { formatTable, formatKeyValue, formatJson } from "../utils/formatter.js";
 import { getLabelColorName } from "../../constants/colors.js";
@@ -322,14 +322,20 @@ export async function cmdGetMessages(
     return false;
   }
 
-  const fetchResult = await client.getChatMessages(args.jid);
+  // With --limit: the newest N of the whole store, not only what is in memory.
+  const fetchResult = await client.getChatMessages(
+    args.jid,
+    args.limit ? { limit: args.limit } : undefined
+  );
   if (!fetchResult.success) {
     console.log(`❌ Failed to fetch messages from ${args.jid}`);
     return false;
   }
 
   let messages = fetchResult.messages || [];
-  const totalCount = messages.length;
+  const totalCount = args.limit
+    ? client.getMessageCounts().get(MessageHandler.formatPhoneToJid(args.jid)) ?? messages.length
+    : messages.length;
 
   // Apply filter (case-insensitive substring match on sender or text)
   if (args.filter) {

@@ -68,6 +68,7 @@ export type {
   FetchAllContactsResult,
   FetchAllGroupsResult,
   FetchAllLabelsResult,
+  FetchChatMessagesOptions,
   FetchChatMessagesResult,
   FetchAllChatsResult,
   ChatInfo,
@@ -107,6 +108,14 @@ export type {
 
 // Utility exports for advanced users
 export { MessageHandler } from "./handlers/MessageHandler.js";
+
+// Message store errors and support check
+export {
+  MessageStoreError,
+  MessageStoreUnavailableError,
+} from "./utils/message-store.js";
+export type { MessageStoreErrorCode } from "./utils/message-store.js";
+export { isSqliteSupported } from "./utils/sqlite-message-store.js";
 
 // v1.2.0 Logger utilities
 export { createFilteredLogger } from "./utils/filtered-logger.js";

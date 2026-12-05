@@ -61,7 +61,7 @@ function makeClient(getPNsForLIDs: jest.Mock) {
   jest.spyOn(client, "saveLidMappingsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveChatsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveContactsToFile").mockImplementation(() => {});
-  client.messagesStore.clear();
+  client.messageStore.chats.clear();
 
   const handlers: Record<string, (arg: any) => any> = {};
   client.socket = {
@@ -250,7 +250,7 @@ describe("arrival order of live messages", () => {
 
 describe("tagged people on history messages", () => {
   const storedMentions = (client: any, id: string) =>
-    client.messagesStore.get(GROUP).find((message: any) => message.id === id).mentions;
+    client.messageStore.chats.get(GROUP).find((message: any) => message.id === id).mentions;
 
   it("resolves history tags with one native lookup and saves once", async () => {
     const getPNsForLIDs = jest
