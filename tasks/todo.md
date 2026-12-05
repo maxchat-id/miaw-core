@@ -25,6 +25,6 @@
 - [x] T13 Update AC (dan TC bila perlu) agar sesuai PR final; sync ke issue + Delivery Desk Spec — issue #16 body baru, Delivery Desk MC-640 step 2, docs core + miaw-api (belum di-commit)
 
 ## Phase 4 — Ship
-- [ ] T14 PR core + api (link #16, #15, #8)
+- [x] T14 PR core + api (link #16, #15, #8) — bertumpuk: core #17 (#15) ← #18 (#16), api #8 ← #9; MC-640 step 3
 - [ ] T15 dev-mis `MESSAGE_STORE=sqlite` + QA AC
 - [ ] T16 PROD via `maxchat-prod-deploy`, flag off → on dengan persetujuan lead

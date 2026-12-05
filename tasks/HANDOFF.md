@@ -4,33 +4,28 @@ Issue: https://github.com/maxchat-id/miaw-core/issues/16 (label enhancement, ass
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 
-## 1. Yang baru selesai (sesi 2026-12-06, ke-15) — T13 AC + docs + Delivery Desk
+## 1. Yang baru selesai (sesi 2026-12-06, ke-16) — T14 PR
 
-- Issue #16 body ditulis ulang sesuai kode final (desain, scope, AC 8 non-teknis + 11 teknis). Backup body lama:
-  `/tmp/claude-1000/s/096894763866/scratchpad/issue16-old.md` (scratchpad, bisa hilang; versi lama juga di riwayat edit GitHub).
-- Delivery Desk: task **MC-640** dibuat (belum ada sebelumnya), Req + Spec dicatat (step 2, `spec_link` = issue #16),
-  link `https://delivery.maxchat.dev/features/MC-640` ditambahkan di akhir body issue. Warning soft `MODULE_HELD`
-  (Athiq pegang Omnichannel/Miaw Core lewat MC-565). Card: Start/End Dev 2026-12-06, project status "Pull Request".
-- Docs ditulis; miaw-api `pnpm build` + `pnpm lint` bersih, vitest paging 2 file / 21 hijau. Core hanya docs (tanpa build ulang).
+- Commit T13: core `3ec905b` (docs) + `a9c5f08` (tasks), miaw-api `8ee0b7a` (docs + swagger). Kedua branch di-push.
+- PR bertumpuk (pilihan user), semua saling link + link MC-640 di PR #16:
+  - core **#17** `fix/bound-message-store` → `feat/miaw-maxchat-integration` (Closes #15, Refs #8). Branch milik
+    iqbal; ikut membawa merge #14 (`e577cd2`) → sebaiknya #14 merge dulu.
+  - api **#8** `fix/bound-message-store` → `main`.
+  - core **#18** `feat/16-sqlite-message-store` → `fix/bound-message-store` (22 commit, Closes #16).
+  - api **#9** `feat/16-sqlite-message-store` → `fix/bound-message-store`.
+- Delivery Desk MC-640: step 2 → 3 (pass), `branch` + `pr_url` (#18) + related PR. Tidak ada warning;
+  `missing_next_step_data` = `booking_ref` (untuk step 4 Merge staging).
+- CI: core tidak punya CI. miaw-api `quality` **merah** di #8 dan #9 — masalah lama, bukan dari PR ini: `pnpm install`
+  gagal `ENOENT ... /home/runner/work/miaw-api/miaw-core` karena dep `file:../miaw-core`; `main` merah sejak Okt.
 
-## 2. File berubah — **BELUM di-commit** (dua repo)
+## 2. File berubah — belum di-commit
 
-miaw-core:
-- `docs/USAGE.md`: baris opsi `messageStore`/`messageRetentionDays`/`maxMessagesPerChat`/`maxStoredMessages`, section
-  baru "Message Store" (retensi, migrasi, warm, lifecycle, kode error), contoh paging `getChatMessages` + `getStoredMessage`.
-- `docs/CLI.md`: `get messages --limit` = N terbaru seluruh store.
-- `CHANGELOG.md` [Unreleased]: Added (sqlite, retensi, paging, getStoredMessage, error) + Changed (migrasi, getLastMessages).
-- `tasks/{HANDOFF,plan,todo}.md`: T13 dicentang, status plan, 2 baris Decisions log.
-miaw-api (`feat/16-sqlite-message-store`):
-- `.env.example` (`MESSAGE_STORE`, `MESSAGE_RETENTION_DAYS`), `README.md` (tabel config + PATCH), `docs/API.md` (paging
-  chat messages, runtime `messageRetentionDays`), `CHANGELOG.md` [Unreleased] Added/Changed.
-- Teks swagger saja: `src/utils/message-paging.ts`, `src/routes/basic-gets.ts`, `src/routes/v2/chats.ts` — "newest first"
-  diganti "halaman dari terbaru ke lebih lama, isi tiap halaman oldest first" (kode `page()` memang mengembalikan begitu).
+- `tasks/{HANDOFF,plan,todo}.md`: T14 dicentang, status plan, 1 baris Decisions log.
 
 ## 3. Keputusan
 
-Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12. Baru sesi ini: 2 baris
-2026-12-06 "T13:" (page cache SQLite tidak dibuat env; MC-640 dibuat dan dicatat sampai Spec).
+Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12. Baru sesi ini: 1 baris
+2026-12-06 "T14:" (PR bertumpuk di atas #15; ganti base setelah #15 merge).
 
 ## 4. Setengah jalan / masalah diketahui
 
@@ -54,21 +49,23 @@ Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1�
   (memory load menyimpannya); `get` tetap jatuh ke DB.
 - `npm test` ikut menjalankan `tests/integration` (butuh koneksi WA nyata). Untuk unit pakai
   `npx jest --runInBand tests/unit`.
-- Perubahan T13 belum di-commit (lihat §2) — commit dulu sebelum T14.
-- Masalah lama tetap: Node PROD belum diverifikasi (sebelum T16); PR #15 belum dibuka; PR #14 masih open.
+- Setelah #17/#8 merge: ganti base #18 → `feat/miaw-maxchat-integration`, #9 → `main` (`gh pr edit N --base ...`;
+  miaw-api wajib `-R maxchat-id/miaw-api`, repo punya remote `upstream` biji-dev dan `gh` belum punya default).
+- CI miaw-api rusak (dep `file:../miaw-core`) — di luar scope, belum ada issue.
+- Masalah lama tetap: Node PROD belum diverifikasi (sebelum T16); PR #14 masih open.
   Branch miaw-api lokal `fix/core-8-message-store-shutdown` (2 commit tidak ada di `fix/bound-message-store`) tidak disentuh.
 
-## 5. Next task: T14 — PR core + api (link #16, #15, #8)
+## 5. Next task: T15 — dev-mis `MESSAGE_STORE=sqlite` + QA AC
 
-1. Commit perubahan T13 di kedua repo (docs core + tasks; docs + swagger miaw-api), push.
-2. PR miaw-core `feat/16-sqlite-message-store` → base `fix/bound-message-store` (PR #15 belum dibuka; #16 dibangun di
-   atasnya — putuskan dengan user: buka #15 dulu atau PR #16 bertumpuk). PR miaw-api branch sama.
-3. Body PR: ringkasan, link issue #16/#15/#8, link `Delivery Desk: https://delivery.maxchat.dev/features/MC-640`,
-   bukti test (core 31/607, api 38/455) + hasil T11/T12.
-4. Delivery Desk: catat step 3 Build dengan `branch` + `pr_url` (diminta `missing_next_step_data`).
+1. Baca memori dev-mis (port :3001, `pnpm install` sebelum restart, jangan jalankan suite integrasi di sana).
+2. Deploy core `feat/16-sqlite-message-store` + api branch sama ke dev-mis, set `MESSAGE_STORE=sqlite`, restart.
+3. Verifikasi migrasi `messages.json` → SQLite per instance (log progress, jumlah pesan), RSS stabil, paging
+   `GET .../chats/:chatJid/messages?limit&before`, quote/edit/delete pesan lama, retensi PATCH.
+4. QA AC issue #16 (8 non-teknis + 11 teknis) — catat hasil per AC; Delivery Desk bila sudah sampai Smoke
+   (step 4 Merge butuh `booking_ref` — dev-mis bukan staging-clean, tanyakan user apakah dicatat).
 
-Acceptance T14: dua PR terbuka dan saling link, CI hijau (bila ada), MC-640 di step 3 dengan `pr_url`, todo T14 dicentang.
-Lalu T15 (dev-mis `MESSAGE_STORE=sqlite` + QA AC).
+Acceptance T15: dev-mis jalan mode sqlite tanpa crash, semua AC #16 tercatat lulus/gagal dengan bukti, todo T15 dicentang.
+Lalu T16 (PROD, persetujuan lead).
 
 ## 6. Perintah test
 

@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). T13 **selesai** (2026-12-06: AC issue #16, docs, Delivery Desk MC-640). Berikutnya T14.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). T13 **selesai** (2026-12-06: AC issue #16, docs, Delivery Desk MC-640). T14 **selesai** (2026-12-06: PR core #18 + api #9 bertumpuk di atas PR #15 core #17 + api #8; MC-640 step 3). Berikutnya T15.
 
 ## Goal
 
@@ -358,3 +358,4 @@ Verifikasi: core `npm run build` + `npm run lint` bersih, `tests/unit` 31 suite 
 | 2026-12-05 | Benchmark/test dijalankan serial dengan RAM guard (kill ≥ 90%); benchmark berat di dev-mis (folder sementara, `nice`/`ionice`, dihapus setelahnya) | Permintaan user; `/tmp` lokal = tmpfs (RAM) dan `/home` lokal 99% |
 | 2026-12-06 | T13: page cache SQLite tetap default (±2 MB), tidak dibuat env; issue #16 dikoreksi | Desain awal issue menyebut env `cache_size`, kode tidak pernah memasangnya; tidak ada kebutuhan terukur |
 | 2026-12-06 | T13: task Delivery Desk MC-640 dibuat (belum ada sebelumnya), dicatat sampai Spec | Persetujuan user; card sudah punya Start/End Dev 2026-12-06 |
+| 2026-12-06 | T14: PR bertumpuk — PR #15 dibuka (core #17 → `feat/miaw-maxchat-integration`, api #8 → `main`), PR #16 base `fix/bound-message-store` (core #18, api #9); ganti base setelah #15 merge | Pilihan user; diff #16 bersih per issue. Core #17 ikut membawa merge #14 (`e577cd2`) → merge #14 dulu |
