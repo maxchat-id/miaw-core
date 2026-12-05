@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); berikutnya paging miaw-api lalu CP1.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. Berikutnya T11.
 
 ## Goal
 
@@ -301,3 +301,4 @@ hanya di DB — lihat Remediasi butir 7).
 | 2026-12-05 | T10 miaw-api: env `MESSAGE_STORE` (`memory`\|`sqlite`) + `MESSAGE_RETENTION_DAYS` lewat `InstanceManagerOptions.messageStore`; retensi per instance di `clientOptions` (create), `InstanceManager.setMessageRetentionDays` (PATCH v1 + PATCH v2 runtime) → client + state + `instances.json`; `InstanceState.messageRetentionDays` = nilai efektif dari `client.getRuntimeOptions()` | Satu jalur persist untuk v1/v2; env tanpa prefix `MIAW_` sesuai keputusan 2026-12-04 |
 | 2026-12-05 | T10 miaw-api: shutdown tidak diubah — `InstanceManager.dispose` sudah `client.dispose()` semua client → DB tertutup lewat core | Hindari jalur close kedua |
 | 2026-12-05 | T10 miaw-api: paging route (`limit`/`before`/`nextCursor` di `basic-gets.ts`, `v2/chats.ts`, Remediasi 1) **belum** dikerjakan — tidak ada di daftar T10 | User 2026-12-05: dikerjakan sebelum CP1, sesi berikutnya |
+| 2026-12-05 | T10b: query `limit` tanpa default di schema (default 50 dari core saat `before` saja); tanpa keduanya = cache; v2 `data.nextCursor` selalu ada (`null` di halaman akhir, pola catalog/newsletters); v1 meneruskan `result` apa adanya; cursor asing → core `success:false` → 400 | Default di schema akan membuat `limit` selalu ada → semantik lama rusak |

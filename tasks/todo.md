@@ -16,8 +16,8 @@
 - [x] T8 Retensi + incremental vacuum — `2469f8b`
 - [x] T9 Migrasi union `messages.json`→`.untrimmed` per batch 5000 + progress, reader async resumable, maks 2 bersamaan (D2/D8/O1/O3a); file asli **tidak** di-rename — `5056f94`
 - [x] T10 Lifecycle: DB tetap buka saat disconnect (O2), close di dispose, hapus di logout/clearSession; miaw-api env + shutdown close + retensi create/PATCH/v2 + 4 schema respons (O7) + `getStoredMessage` di 3 route — `0ecb47d` + miaw-api `1a008f2`
-- [ ] T10b Paging miaw-api `limit`/`before`/`nextCursor` (Remediasi 1, D10) — disetujui user, sebelum CP1
-- [ ] CP1 — full suite hijau core + api
+- [x] T10b Paging miaw-api `limit`/`before`/`nextCursor` (Remediasi 1, D10) — miaw-api `a97767c`
+- [x] CP1 — full suite hijau core + api (core 31/605, api 38/454, build+lint bersih, 2026-12-05)
 
 ## Phase 3 — Verifikasi + review
 - [ ] T11 Crash-safety (kill saat tulis) + soak 1 jam RSS stabil + migrasi file ±150 MB
