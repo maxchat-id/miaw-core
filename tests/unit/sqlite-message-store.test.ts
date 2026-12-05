@@ -196,6 +196,35 @@ describe("SqliteMessageStore", () => {
     expect(store.stats()).toEqual({ chats: 2, messages: 10 });
   });
 
+  it("fills the cache on open with exactly the rows a full ranking keeps", () => {
+    const limits = { maxMessagesPerChat: 7, maxStoredMessages: 40 };
+    let store = open();
+    let seed = 42;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const written: { chat: string; id: string; ts: number; seq: number }[] = [];
+    for (let seq = 0; seq < 600; seq++) {
+      // Few distinct timestamps, so rows tie on ts and order by write order.
+      const row = { chat: `120363${random(20)}@g.us`, id: `r${seq}`, ts: 1000 + random(3), seq };
+      store.put(message(row.id, { from: row.chat, timestamp: row.ts }));
+      written.push(row);
+    }
+    store.close();
+
+    const newestFirst = (a: (typeof written)[0], b: (typeof written)[0]) => b.ts - a.ts || b.seq - a.seq;
+    const perChat = new Map<string, typeof written>();
+    for (const row of [...written].sort(newestFirst)) {
+      const rows = perChat.get(row.chat) ?? [];
+      if (rows.length < limits.maxMessagesPerChat) perChat.set(row.chat, [...rows, row]);
+    }
+    const kept = [...perChat.values()].flat().sort(newestFirst).slice(0, limits.maxStoredMessages);
+
+    store = open({ cacheLimits: limits });
+    for (const chat of perChat.keys()) {
+      const expected = kept.filter((row) => row.chat === chat).reverse().map((row) => row.id);
+      expect(store.list(chat).map((m) => m.id)).toEqual(expected);
+    }
+  });
+
   it("pages from the database past what the cache holds", () => {
     const store = open({ cacheLimits: { maxMessagesPerChat: 2, maxStoredMessages: 10000 } });
     for (let index = 0; index < 10; index++) {
@@ -392,6 +421,18 @@ describe("SqliteMessageStore", () => {
       const progress = jest.fn();
       expect(await reopen(store).migrate({ onProgress: progress })).toBe(0);
       expect(progress).not.toHaveBeenCalled();
+    });
+
+    it("rejects a file that is JSON but not an object of chats, and retries it later", async () => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "messages.json"), "[]");
+      let store = open();
+
+      await expect(store.migrate()).rejects.toThrow("messages.json is JSON but not an object of chats");
+
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      store = reopen(store);
+      expect(await store.migrate()).toBe(1);
     });
 
     it("imports a file again when it has changed, deduplicated", async () => {

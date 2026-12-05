@@ -201,18 +201,20 @@ function prepareStatements(db: DatabaseSync) {
         WHERE chat_jid = ? AND placeholder = 0 AND (ts < ? OR (ts = ? AND seq < ?))
         ORDER BY ts DESC, seq DESC LIMIT ?`
     ),
-    // The newest rows of each chat and of the instance, oldest first. The
-    // window runs on the (chat_jid, ts, seq) index; only kept rows are read.
-    warm: db.prepare(
-      `SELECT m.chat_jid, m.payload FROM messages m JOIN (
-         SELECT seq, ts FROM (
-           SELECT seq, ts, row_number() OVER (
-             PARTITION BY chat_jid ORDER BY ts DESC, seq DESC) AS rank
-           FROM messages)
-         WHERE rank <= ? ORDER BY ts DESC, seq DESC LIMIT ?
-       ) kept ON m.seq = kept.seq
-       ORDER BY kept.ts, kept.seq`
+    // Each chat by its newest row, newest chat first.
+    warmChats: db.prepare(
+      `SELECT c.chat_jid, m.ts, m.seq FROM chat_counts c JOIN messages m ON m.seq = (
+         SELECT seq FROM messages WHERE chat_jid = c.chat_jid
+          ORDER BY ts DESC, seq DESC LIMIT 1)
+       ORDER BY m.ts DESC, m.seq DESC`
     ),
+    // A chat's newest rows after (ts, seq), read from the (chat_jid, ts, seq) index alone.
+    warmChat: db.prepare(
+      `SELECT ts, seq FROM messages INDEXED BY messages_chat_ts
+        WHERE chat_jid = ? AND (ts > ? OR (ts = ? AND seq > ?))
+        ORDER BY ts DESC, seq DESC LIMIT ?`
+    ),
+    payloadOf: db.prepare("SELECT payload FROM messages WHERE seq = ?"),
     // A message without an id is the same message only when all of it is.
     sameWithoutId: db.prepare(
       "SELECT 1 FROM messages WHERE chat_jid = ? AND id = '' AND ts = ? AND payload = ? LIMIT 1"
@@ -578,7 +580,7 @@ export class SqliteMessageStore implements MessageStore {
       for (let file = progress.file; file < MIGRATION_FILES.length; file++) {
         if (!signature[MIGRATION_FILES[file]]) continue;
         let batch: MiawMessage[] = [];
-        await readMessageStoreFileAsync(
+        const isStoreFile = await readMessageStoreFileAsync(
           path.join(this.options.dir, MIGRATION_FILES[file]),
           {
             onMessage: (value, chatJid, next) => {
@@ -596,6 +598,10 @@ export class SqliteMessageStore implements MessageStore {
           { from: file === progress.file ? progress.from : undefined, stopped: () => !isOpen() }
         );
         if (!isOpen()) return imported;
+        // Like an unreadable file: not marked migrated, so the next connect retries.
+        if (!isStoreFile) {
+          throw new SyntaxError(`${MIGRATION_FILES[file]} is JSON but not an object of chats`);
+        }
         commit(batch, { file: file + 1 });
       }
 
@@ -680,16 +686,43 @@ export class SqliteMessageStore implements MessageStore {
   /** Fill the cache with what the memory store would have loaded from its file. */
   private warm(statements: Statements): void {
     const { maxMessagesPerChat, maxStoredMessages } = this.options.cacheLimits;
+    const perChat = maxMessagesPerChat > 0 ? maxMessagesPerChat : Number.MAX_SAFE_INTEGER;
+    const limit = maxStoredMessages > 0 ? maxStoredMessages : Infinity;
+    type Kept = { chatJid: string; ts: number; seq: number };
+    const newestFirst = (a: Kept, b: Kept) => b.ts - a.ts || b.seq - a.seq;
+
+    // Once `limit` rows are kept, a row no newer than the oldest of them
+    // cannot be kept: chats, and rows of a chat, stop there.
+    let kept: Kept[] = [];
+    let floor = { ts: Number.MIN_SAFE_INTEGER, seq: 0 };
+    // Sorting is the cost: trim when the limit is first reached, then at twice it.
+    let trimAt = limit;
+    const keepNewest = () => {
+      kept.sort(newestFirst);
+      if (kept.length < limit) return;
+      kept = kept.slice(0, limit);
+      floor = kept[kept.length - 1];
+      trimAt = 2 * limit;
+    };
+
+    for (const chat of statements.warmChats.all()) {
+      const ts = Number(chat.ts);
+      const seq = Number(chat.seq);
+      if (ts < floor.ts || (ts === floor.ts && seq <= floor.seq)) break;
+      const chatJid = chat.chat_jid as string;
+      for (const row of statements.warmChat.all(chatJid, floor.ts, floor.ts, floor.seq, perChat)) {
+        kept.push({ chatJid, ts: Number(row.ts), seq: Number(row.seq) });
+      }
+      if (kept.length >= trimAt) keepNewest();
+    }
+    keepNewest();
+
     const chats = new Map<string, MiawMessage[]>();
-    const rows = statements.warm.all(
-      maxMessagesPerChat > 0 ? maxMessagesPerChat : Number.MAX_SAFE_INTEGER,
-      maxStoredMessages > 0 ? maxStoredMessages : -1
-    );
-    for (const row of rows) {
-      const chatJid = row.chat_jid as string;
+    for (let i = kept.length - 1; i >= 0; i--) {
+      const { chatJid, seq } = kept[i];
       let bucket = chats.get(chatJid);
       if (!bucket) chats.set(chatJid, (bucket = []));
-      bucket.push(parse(row.payload));
+      bucket.push(parse(statements.payloadOf.get(seq)!.payload));
     }
     this.cache.load(chats);
   }
