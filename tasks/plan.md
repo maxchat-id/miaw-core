@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). T13 **selesai** (2026-12-06: AC issue #16, docs, Delivery Desk MC-640). T14 **selesai** (2026-12-06: PR core #18 + api #9 bertumpuk di atas PR #15 core #17 + api #8; MC-640 step 3). Berikutnya T15.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). T13 **selesai** (2026-12-06: AC issue #16, docs, Delivery Desk MC-640). T14 **selesai** (2026-12-06: PR core #18 + api #9 bertumpuk di atas PR #15 core #17 + api #8; MC-640 step 3). T15 **berjalan** (2026-12-06: dev-mis mode sqlite, QA sebagian lulus; hasil di "Hasil T15"; sisa: verifikasi setelah rescan pasca-logout, AC non-teknis 1 24 jam).
 
 ## Goal
 
@@ -302,6 +302,29 @@ chat/baris lebih tua dilewati; payload diambil per `seq` untuk yang tersimpan sa
 Verifikasi: core `npm run build` + `npm run lint` bersih, `tests/unit` 31 suite / 607 hijau; miaw-api `pnpm build` +
 `pnpm lint` bersih, `vitest --no-file-parallelism` 38 file / 455 hijau. Semua dijalankan serial, RAM puncak 85%.
 
+## Hasil T15 (2026-12-06, dev-mis, Node 22.21.0) — sementara
+
+Deploy: core `5c4df37` + api `8ee0b7a` (branch `feat/16-sqlite-message-store`), `MESSAGE_STORE=sqlite` di `.env`.
+Instance tenant `d0EpQi3K2IplkFAOwHXOzsbVYelyzg0u` (nomor `6289521850468`), HP customer `6285649186459`.
+
+| AC | Hasil | Bukti |
+|---|---|---|
+| T2 tidak tulis `messages.json` | lulus | mtime tetap 03:18:53 selama mode sqlite |
+| T3 paging v1/v2 | lulus | grup 188 baris: 6 halaman `limit=37`, 0 dup, 0 terlewat, urut; 2 grup detik sama; akhir v1 tanpa key, v2 `null`; `limit` 0/501 → 400; tanpa param = cache (188). CLI `--limit` **tidak** diuji di dev-mis (buka koneksi WA kedua ke sesi sama) — unit test |
+| T4 migrasi | lulus (skala kecil) | 1747 pesan/452 chat (2,4 MB) → 1400 baris + 347 dipangkas retensi 90 hari (tepat yang lebih tua dari cutoff), 0 hilang; file asli tetap; impor ulang setelah file berubah: 1401/1401, 0 dup. Skala 150 MB = T11 |
+| T5 retensi | lulus | PATCH v1 `3` → tanpa reconnect, tampil di respons + `instances.json`; quote pesan 3,6 hari → warn `Quoted message is not stored`, terkirim tanpa quote; restart → tetap 3, DB 1405→165, 0 > 3 hari; v2 `PATCH .../runtime` `90` → tersimpan |
+| T6 logout / DELETE | lulus | logout → folder sesi 0 file (db, -wal, -shm hilang); `DELETE /instances/hi-probe-nofull` → `messages.db` tetap, dibuat ulang ID sama |
+| T8 integritas | lulus | `integrity_check` ok setelah 6 restart |
+| T10 restart | lulus | reconnect 7–8 s tanpa QR; quote/edit/hapus pesan pra-restart sukses (API) |
+| T11 rollback | lulus | `memory` start 7 s, memuat `messages.json` lama (chat customer 73, termasuk pesan pra-sqlite) |
+| T1 RSS | lulus singkat | ±160 MB stabil setelah pemanasan (puncak 315 MB saat restart); 1 jam banjir = T11 |
+| T7/T9 | dari suite (CP1/T12) | tidak diuji ulang di dev-mis (T9 butuh disk penuh) |
+| N2/N3 > 500 pesan | lulus dengan catatan | tidak dibanjiri (risiko flag spam, disetujui user); jalur DB dibuktikan unit/T12 |
+| N3/N4/N5/N7 | lulus (dikonfirmasi user di HP) | reply-quote pesan pra-sqlite, 👍, edit+hapus setelah restart, quote gambar setelah restart, quote di luar retensi tanpa quote |
+| N6 Inbox | lulus (user) | pesan masuk muncul sekali walau 6× reconnect. Pesan keluar via API langsung tidak masuk Inbox = perilaku lama (`selfSentIds`, `src/client/MiawClient.ts:1066-1085`), diabaikan |
+| N8 logout | **setengah** | logout sudah; menunggu rescan → quote "Pesan text 1" (`AC7501A97E50175E268431093BABA6FA`) harus tanpa quote |
+| N1 24 jam | **belum** | butuh observasi 24 jam |
+
 ## Decisions log
 
 | Tanggal | Keputusan | Alasan |
@@ -359,3 +382,6 @@ Verifikasi: core `npm run build` + `npm run lint` bersih, `tests/unit` 31 suite 
 | 2026-12-06 | T13: page cache SQLite tetap default (±2 MB), tidak dibuat env; issue #16 dikoreksi | Desain awal issue menyebut env `cache_size`, kode tidak pernah memasangnya; tidak ada kebutuhan terukur |
 | 2026-12-06 | T13: task Delivery Desk MC-640 dibuat (belum ada sebelumnya), dicatat sampai Spec | Persetujuan user; card sudah punya Start/End Dev 2026-12-06 |
 | 2026-12-06 | T14: PR bertumpuk — PR #15 dibuka (core #17 → `feat/miaw-maxchat-integration`, api #8 → `main`), PR #16 base `fix/bound-message-store` (core #18, api #9); ganti base setelah #15 merge | Pilihan user; diff #16 bersih per issue. Core #17 ikut membawa merge #14 (`e577cd2`) → merge #14 dulu |
+| 2026-12-06 | T15: dev-mis WIP 2026-10-10 di-stash (bukan dibuang) lalu :3001 diganti branch #16 | Pilihan user; jalur gateway/Inbox ikut teruji. Stash `devmis-wip-20261010 before #16 T15` di kedua repo |
+| 2026-12-06 | T15: AC "> 500 pesan" tidak diuji dengan banjir pesan sungguhan | Risiko nomor kena flag/blokir (user setuju); jalur DB sudah dibuktikan unit/T12 |
+| 2026-12-06 | T15: pesan keluar via miaw-api langsung tidak muncul di Inbox = perilaku lama, diabaikan | User; `selfSentIds` menekan webhook kiriman API sejak sebelum #15 |
