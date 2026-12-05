@@ -3,11 +3,11 @@
  * against the database rather than its cache, keep `chat_counts` in step,
  * and keep failed writes until the database can be written again.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { describe, beforeEach, afterEach, it, expect } from "@jest/globals";
+import { jest, describe, beforeEach, afterEach, it, expect } from "@jest/globals";
 import type { MiawMessage } from "../../src/types/index.js";
 import {
   MessageStoreError,
@@ -15,6 +15,8 @@ import {
 } from "../../src/utils/message-store.js";
 import {
   isSqliteSupported,
+  MIGRATION_BATCH,
+  runningMigrations,
   SqliteMessageStore,
   type SqliteMessageStoreOptions,
 } from "../../src/utils/sqlite-message-store.js";
@@ -325,6 +327,146 @@ describe("SqliteMessageStore", () => {
 
       expect(await store.prune(2000)).toBe(0);
       expect(store.get(CHAT_A, "m1")).toBeDefined();
+    });
+  });
+
+  describe("migrate", () => {
+    function writeStoreFile(name: string, chats: Record<string, unknown[]>, folder = dir): void {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, name), JSON.stringify(chats));
+    }
+
+    function many(count: number, prefix = "m"): MiawMessage[] {
+      return Array.from({ length: count }, (_, i) => message(`${prefix}${i}`, { timestamp: 1000 + i }));
+    }
+
+    const ids = (messages: MiawMessage[]) => messages.map((m) => m.id);
+
+    it("imports the union of messages.json and the untrimmed copy, messages.json first", async () => {
+      const noId = message("", { text: "no id" });
+      writeStoreFile("messages.json", {
+        [CHAT_A]: [placeholder("m1", { timestamp: 1001 }), message("m2", { timestamp: 1002 }), noId],
+        [CHAT_B]: [message("b1", { from: CHAT_B })],
+      });
+      writeStoreFile("messages.json.untrimmed", {
+        [CHAT_A]: [
+          message("m0", { timestamp: 999 }),
+          message("m1", { timestamp: 1001 }),
+          message("m2", { timestamp: 1002, text: "older copy" }),
+          noId,
+        ],
+        [CHAT_B]: [message("b1", { from: CHAT_B })],
+      });
+      const store = open();
+
+      expect(await store.migrate()).toBe(6);
+
+      expect(store.page(CHAT_A, { limit: 10 }).messages.map((m) => [m.id, m.text])).toEqual([
+        ["m0", "text m0"],
+        ["", "no id"],
+        ["m1", "text m1"],
+        ["m2", "text m2"],
+      ]);
+      expect(store.counts()).toEqual(new Map([[CHAT_A, 4], [CHAT_B, 1]]));
+      expect(ids(store.list(CHAT_A))).toEqual(["m0", "", "m1", "m2"]);
+      expect(existsSync(join(dir, "messages.json"))).toBe(true);
+      expect(existsSync(join(dir, "messages.json.untrimmed"))).toBe(true);
+    });
+
+    it("stores a message under the chat it was read from, prepared", async () => {
+      writeStoreFile("messages.json", { [CHAT_B]: [message("m1")] });
+      const store = open();
+
+      await store.migrate({ prepare: (m) => ({ ...m, text: m.text!.toUpperCase() }) });
+
+      expect(store.get(CHAT_B, "m1")).toMatchObject({ from: CHAT_B, text: "TEXT M1" });
+      expect(store.get(CHAT_A, "m1")).toBeUndefined();
+    });
+
+    it("does nothing without a file, or once the files are imported", async () => {
+      expect(await open().migrate()).toBe(0);
+
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      const store = reopen(stores[0]);
+      expect(await store.migrate()).toBe(1);
+      const progress = jest.fn();
+      expect(await reopen(store).migrate({ onProgress: progress })).toBe(0);
+      expect(progress).not.toHaveBeenCalled();
+    });
+
+    it("imports a file again when it has changed, deduplicated", async () => {
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      let store = open();
+      await store.migrate();
+
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1"), message("m2")] });
+      utimesSync(join(dir, "messages.json"), new Date(), new Date(Date.now() + 5000));
+      store = reopen(store);
+
+      expect(await store.migrate()).toBe(1);
+      expect(store.stats()).toEqual({ chats: 1, messages: 2 });
+    });
+
+    it("commits per batch and resumes where a stopped import left off", async () => {
+      writeStoreFile("messages.json", { [CHAT_A]: many(MIGRATION_BATCH + 2000) });
+      writeStoreFile("messages.json.untrimmed", { [CHAT_B]: many(10, "b").map((m) => ({ ...m, from: CHAT_B })) });
+      let store = open();
+      const batches: number[] = [];
+
+      // Closed after the first batch, as if the process were killed there.
+      await store.migrate({
+        onProgress: ({ read }) => {
+          batches.push(read);
+          store.close();
+        },
+      });
+      expect(batches).toEqual([MIGRATION_BATCH]);
+
+      store = open();
+      expect(store.stats().messages).toBe(MIGRATION_BATCH);
+      const resumed: number[] = [];
+      expect(await store.migrate({ onProgress: ({ read }) => resumed.push(read) })).toBe(2010);
+      expect(resumed).toEqual([2000, 2010]);
+      expect(store.counts()).toEqual(new Map([[CHAT_A, MIGRATION_BATCH + 2000], [CHAT_B, 10]]));
+      // Warmed with the newest messages afterwards, not the last imported.
+      expect(store.list(CHAT_A).at(-1)!.id).toBe(`m${MIGRATION_BATCH + 1999}`);
+    });
+
+    it("holds prune back until it is done", async () => {
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      const store = open();
+
+      const migration = store.migrate();
+      expect(store.migrate()).toBe(migration);
+      expect(await store.prune(2000)).toBe(0);
+      await migration;
+
+      expect(await store.prune(2000)).toBe(1);
+    });
+
+    it("runs at most two imports at a time in one process", async () => {
+      const migrating = [0, 1, 2].map((n) => {
+        const folder = join(dir, `instance-${n}`);
+        writeStoreFile("messages.json", { [CHAT_A]: many(2 * MIGRATION_BATCH) }, folder);
+        const store = new SqliteMessageStore({
+          dir: folder,
+          cacheLimits: { maxMessagesPerChat: 500, maxStoredMessages: 10000 },
+        });
+        store.open();
+        stores.push(store);
+        return store;
+      });
+      let most = 0;
+
+      const imported = await Promise.all(
+        migrating.map((store) =>
+          store.migrate({ onProgress: () => (most = Math.max(most, runningMigrations())) })
+        )
+      );
+
+      expect(imported).toEqual([2, 2, 2].map((n) => n * MIGRATION_BATCH));
+      expect(most).toBe(2);
+      expect(runningMigrations()).toBe(0);
     });
   });
 

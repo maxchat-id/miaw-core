@@ -139,6 +139,45 @@ describe("messageStore option", () => {
     expect(client.authHandler.initialize).not.toHaveBeenCalled();
   });
 
+  it("imports messages.json, without thumbnails, before the auth step that leads to the socket", async () => {
+    mkdirSync(join(sessionPath, INSTANCE_ID), { recursive: true });
+    const image = message("m2", {
+      timestamp: 2000,
+      raw: { key: { id: "m2" }, message: { imageMessage: { jpegThumbnail: { type: "Buffer", data: [1, 2] } } } },
+    });
+    writeFileSync(
+      join(sessionPath, INSTANCE_ID, "messages.json"),
+      JSON.stringify({ [CHAT_A]: [message("m1"), image] })
+    );
+    const client = makeClient("sqlite");
+    let storedAtAuth: unknown;
+    client.on("error", () => {});
+    jest.spyOn(client.authHandler, "initialize").mockImplementation(async () => {
+      storedAtAuth = client.messageStore.stats();
+      throw new Error("no auth in unit tests");
+    });
+
+    await client.connect();
+
+    expect(storedAtAuth).toEqual({ chats: 1, messages: 2 });
+    expect(client.getStoredMessage("m2", CHAT_A).raw.message.imageMessage).toEqual({});
+  });
+
+  it("connects without the old messages when messages.json cannot be imported", async () => {
+    mkdirSync(join(sessionPath, INSTANCE_ID), { recursive: true });
+    writeFileSync(join(sessionPath, INSTANCE_ID, "messages.json"), `{"${CHAT_A}": [{"id": `);
+    const client = makeClient("sqlite");
+    const warn = jest.spyOn(client.logger, "warn");
+
+    await start(client);
+
+    expect(client.authHandler.initialize).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to migrate messages.json"),
+      expect.any(SyntaxError)
+    );
+  });
+
   it("writes a history sync batch in one transaction", async () => {
     const client = makeClient("sqlite");
     await start(client);

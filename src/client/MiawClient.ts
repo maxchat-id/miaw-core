@@ -387,6 +387,32 @@ export class MiawClient extends EventEmitter {
     });
   }
 
+  /**
+   * Import what the memory store left in `messages.json` into the sqlite
+   * store. A failure is logged: the next connect resumes the import.
+   */
+  private async migrateMessagesFile(store: SqliteMessageStore): Promise<void> {
+    const instanceId = this.options.instanceId;
+    try {
+      const imported = await store.migrate({
+        prepare: (message) => this.compactForStore({ ...message }),
+        onProgress: ({ read, imported }) => {
+          this.logger.info(
+            `[message-store] Migrating messages.json of ${instanceId}: ${read} read, ${imported} imported`
+          );
+        },
+      });
+      if (imported > 0) {
+        this.logger.info(`[message-store] Migrated ${imported} messages of ${instanceId} to sqlite`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[message-store] Failed to migrate messages.json of ${instanceId}; the next connect resumes:`,
+        error
+      );
+    }
+  }
+
   /** Prune the sqlite store now and every hour after, unless already running. */
   private startMessageRetention(): void {
     void this.runMessageRetention();
@@ -486,6 +512,9 @@ export class MiawClient extends EventEmitter {
       this.loadChatsFromFile();
       if (this.messageStore instanceof SqliteMessageStore) {
         this.messageStore.open();
+        // Before the socket exists, so nothing is stored while it runs.
+        await this.migrateMessagesFile(this.messageStore);
+        if (!isCurrentAttempt()) return;
         this.startMessageRetention();
       } else {
         this.loadMessagesFromFile();

@@ -33,12 +33,14 @@ import {
   encodeCursor,
   isBefore,
   isPlaceholderMessage,
+  readMessageStoreFileAsync,
   MessageStoreError,
   MessageStoreUnavailableError,
   timestampOf,
   type MessagePage,
   type MessagePosition,
   type MessageStore,
+  type MessageStoreFilePosition,
   type PageOptions,
   type PutResult,
   type StoredMessageMatch,
@@ -51,6 +53,54 @@ const SCHEMA_VERSION = 1;
 const DEFAULT_MAX_PENDING_WRITES = 10_000;
 /** Rows one prune statement deletes, so a big prune never blocks for long. */
 const PRUNE_CHUNK = 5000;
+/**
+ * The memory store's files, imported in this order: what `messages.json`
+ * holds wins over the same message in the copy kept before its first trim.
+ */
+export const MIGRATION_FILES = ["messages.json", "messages.json.untrimmed"] as const;
+/** Messages imported per transaction. */
+export const MIGRATION_BATCH = 5000;
+/** Instances of one process that import their files at the same time. */
+export const MAX_CONCURRENT_MIGRATIONS = 2;
+
+let runningMigrationCount = 0;
+const waitingMigrations: (() => void)[] = [];
+
+/** How many stores of this process are importing their files right now. */
+export function runningMigrations(): number {
+  return runningMigrationCount;
+}
+
+async function acquireMigrationSlot(): Promise<() => void> {
+  if (runningMigrationCount >= MAX_CONCURRENT_MIGRATIONS) {
+    await new Promise<void>((resolve) => waitingMigrations.push(resolve));
+  } else {
+    runningMigrationCount++;
+  }
+  // A released slot passes straight to the next waiting migration.
+  return () => {
+    const next = waitingMigrations.shift();
+    if (next) next();
+    else runningMigrationCount--;
+  };
+}
+
+/** Size and mtime of each memory-store file, `null` when missing. */
+type MigrationSignature = Record<string, { size: number; mtimeMs: number } | null>;
+
+/** How far an import has come: files before `file` are done. */
+interface MigrationProgress {
+  signature: string;
+  file: number;
+  from?: MessageStoreFilePosition;
+}
+
+export interface MigrationOptions {
+  /** Applied to each message before it is stored */
+  prepare?: (message: MiawMessage) => MiawMessage;
+  /** Called after each committed batch, with the totals of this run */
+  onProgress?: (progress: { read: number; imported: number }) => void;
+}
 
 export interface SqliteMessageStoreOptions {
   /** Folder of the instance; the database is `messages.db` in it */
@@ -163,6 +213,15 @@ function prepareStatements(db: DatabaseSync) {
        ) kept ON m.seq = kept.seq
        ORDER BY kept.ts, kept.seq`
     ),
+    // A message without an id is the same message only when all of it is.
+    sameWithoutId: db.prepare(
+      "SELECT 1 FROM messages WHERE chat_jid = ? AND id = '' AND ts = ? AND payload = ? LIMIT 1"
+    ),
+    getMeta: db.prepare("SELECT value FROM meta WHERE key = ?"),
+    setMeta: db.prepare(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+    ),
+    deleteMeta: db.prepare("DELETE FROM meta WHERE key = ?"),
     prune: db.prepare(
       "DELETE FROM messages WHERE seq IN (SELECT seq FROM messages WHERE ts < ? LIMIT ?)"
     ),
@@ -188,8 +247,9 @@ export class SqliteMessageStore implements MessageStore {
   private transactionWrites: MiawMessage[] | undefined;
   private failing = false;
   private droppingReported = false;
-  // Set while messages.json is imported (T9): retention waits for it.
+  // Set while messages.json is imported: retention waits for it.
   private migrating = false;
+  private migration: Promise<number> | undefined;
 
   constructor(private readonly options: SqliteMessageStoreOptions) {
     this.file = path.join(options.dir, MESSAGES_DB_FILE);
@@ -459,6 +519,133 @@ export class SqliteMessageStore implements MessageStore {
       }
     }
     return result;
+  }
+
+  /**
+   * Import the memory store's files (MIGRATION_FILES) into the database:
+   * the union of both, deduplicated, a placeholder replaced by the real
+   * message. Each batch of MIGRATION_BATCH messages is one transaction that
+   * also records how far the import has come, so an import that is killed
+   * resumes there. The files are left as they are; a file that changed since
+   * it was imported (size or mtime) is imported again.
+   *
+   * At most MAX_CONCURRENT_MIGRATIONS stores of a process import at a time;
+   * prune does nothing until this is done. Closing the store stops it after
+   * the running batch. Calling it while it runs returns the same promise.
+   * @returns How many messages were inserted or replaced a placeholder
+   * @throws When a file cannot be read or a batch cannot be written; the
+   *   batches before it stay imported
+   */
+  migrate(options: MigrationOptions = {}): Promise<number> {
+    this.migration ??= this.runMigration(options).finally(() => {
+      this.migration = undefined;
+    });
+    return this.migration;
+  }
+
+  private async runMigration(options: MigrationOptions): Promise<number> {
+    const statements = this.statements;
+    if (!statements) return 0;
+    const isOpen = () => this.statements === statements;
+
+    const signature: MigrationSignature = {};
+    for (const name of MIGRATION_FILES) {
+      const stat = fs.statSync(path.join(this.options.dir, name), { throwIfNoEntry: false });
+      signature[name] = stat ? { size: stat.size, mtimeMs: stat.mtimeMs } : null;
+    }
+    const signatureText = JSON.stringify(signature);
+    if (Object.values(signature).every((file) => file === null)) return 0;
+    if (statements.getMeta.get("migrated_json")?.value === signatureText) return 0;
+
+    this.migrating = true;
+    let release: (() => void) | undefined;
+    try {
+      release = await acquireMigrationSlot();
+      if (!isOpen()) return 0;
+
+      const saved = statements.getMeta.get("migration_progress")?.value;
+      let progress = saved ? (JSON.parse(saved as string) as MigrationProgress) : undefined;
+      if (progress?.signature !== signatureText) progress = { signature: signatureText, file: 0 };
+
+      let read = 0;
+      let imported = 0;
+      const commit = (batch: MiawMessage[], next: Omit<MigrationProgress, "signature">) => {
+        imported += this.importBatch(statements, batch, { signature: signatureText, ...next });
+        read += batch.length;
+        options.onProgress?.({ read, imported });
+      };
+
+      for (let file = progress.file; file < MIGRATION_FILES.length; file++) {
+        if (!signature[MIGRATION_FILES[file]]) continue;
+        let batch: MiawMessage[] = [];
+        await readMessageStoreFileAsync(
+          path.join(this.options.dir, MIGRATION_FILES[file]),
+          {
+            onMessage: (value, chatJid, next) => {
+              if (!isOpen() || !value || typeof value !== "object") return;
+              let message = value as MiawMessage;
+              // Stored under the chat it was read from, as the memory store serves it.
+              if (message.from !== chatJid) message = { ...message, from: chatJid };
+              batch.push(options.prepare ? options.prepare(message) : message);
+              if (batch.length >= MIGRATION_BATCH) {
+                commit(batch, { file, from: next });
+                batch = [];
+              }
+            },
+          },
+          { from: file === progress.file ? progress.from : undefined, stopped: () => !isOpen() }
+        );
+        if (!isOpen()) return imported;
+        commit(batch, { file: file + 1 });
+      }
+
+      this.transaction(() => {
+        statements.setMeta.run("migrated_json", signatureText);
+        statements.deleteMeta.run("migration_progress");
+      });
+      // The cache holds what was imported last, not the newest messages.
+      this.cache.clear();
+      this.warm(statements);
+      return imported;
+    } finally {
+      this.migrating = false;
+      release?.();
+    }
+  }
+
+  /** Store a batch of imported messages and the progress after it, in one transaction. */
+  private importBatch(
+    statements: Statements,
+    messages: MiawMessage[],
+    progress: MigrationProgress
+  ): number {
+    const db = this.db!;
+    let imported = 0;
+    db.exec("BEGIN");
+    try {
+      for (const message of messages) {
+        let result = this.dedup(statements, message);
+        if (
+          !message.id &&
+          statements.sameWithoutId.get(message.from, timestampOf(message), JSON.stringify(message))
+        ) {
+          result = "duplicate";
+        }
+        if (result === "duplicate") continue;
+        this.write(statements, message, result);
+        imported++;
+      }
+      statements.setMeta.run("migration_progress", JSON.stringify(progress));
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // SQLite may have rolled back already.
+      }
+      throw error;
+    }
+    return imported;
   }
 
   /** Write what is pending if it can be written, then close the database. */
