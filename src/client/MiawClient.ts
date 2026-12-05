@@ -21,6 +21,12 @@ import { MiawLogger } from "../types/logger.js";
 import { createFilteredLogger } from "../utils/filtered-logger.js";
 import { shouldSyncHistoryType } from "../utils/history-sync.js";
 import {
+  dropOldestMessages,
+  newestMessages,
+  readMessageStoreFile,
+  withoutThumbnails,
+} from "../utils/message-store.js";
+import {
   enableConsoleFilter,
   disableConsoleFilter,
 } from "../utils/console-filter.js";
@@ -236,6 +242,12 @@ export class MiawClient extends EventEmitter {
   private connectionWatchdogTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  // A 515 is normally the final step of a newly paired session. Allow its
+  // immediate reconnect once, but never let repeated 515s bypass backoff.
+  private fastRestartUsed = false;
+  // A reconnect creates a new AuthHandler, which reads credentials from disk.
+  // Keep the current write so a zero-delay reconnect cannot read stale creds.
+  private pendingCredentialsSave: Promise<void> | null = null;
   private connectionAttemptGeneration = 0;
   private disposed = false;
   // Ids of messages sent via this client's API. Used to suppress the echo that
@@ -267,6 +279,16 @@ export class MiawClient extends EventEmitter {
   private messageCheckpointMode: MessageCheckpointMode | null = null;
   private messageCheckpointEpoch: number | null = null;
   private messageCheckpointTimer: NodeJS.Timeout | null = null;
+  // When the change the pending checkpoint timer was first armed for was made.
+  private messageCheckpointWaitingSince = 0;
+  // When the timer last started a checkpoint; 0 after one that failed.
+  private messageCheckpointStartedAt = 0;
+  // Running count of stored messages. Only says when to check the instance
+  // limit; the check itself counts the store.
+  private storedMessageCount = 0;
+  // Chats whose loadMoreMessages() answer just arrived, and until when they
+  // are left untrimmed so the caller can read what it asked for.
+  private messageTrimHolds: Map<string, number> = new Map();
   private persistenceEpoch = 0;
   private messageIngestionGeneration = 0;
   private activeMessageUpserts = new Set<Promise<void>>();
@@ -313,6 +335,15 @@ export class MiawClient extends EventEmitter {
       qrScanTimeout: options.qrScanTimeout || TIMEOUTS.QR_SCAN_TIMEOUT,
       connectionTimeout: options.connectionTimeout || TIMEOUTS.CONNECTION_TIMEOUT,
       syncFullHistory: options.syncFullHistory !== false,
+      maxMessagesPerChat: MiawClient.messageLimit(
+        options.maxMessagesPerChat,
+        CACHE_CONFIG.MESSAGES_MAX_PER_CHAT
+      ),
+      maxStoredMessages: MiawClient.messageLimit(
+        options.maxStoredMessages,
+        CACHE_CONFIG.MESSAGES_MAX_PER_INSTANCE
+      ),
+      storeMessageThumbnails: options.storeMessageThumbnails === true,
       proxy: options.proxy,
       agent: options.agent,
       fetchAgent: options.fetchAgent,
@@ -335,6 +366,13 @@ export class MiawClient extends EventEmitter {
       this.options.sessionPath,
       this.options.instanceId
     );
+  }
+
+  /** A message-store limit option: a whole number, `0` for no limit. */
+  private static messageLimit(value: number | undefined, fallback: number): number {
+    return typeof value === "number" && Number.isInteger(value) && value >= 0
+      ? value
+      : fallback;
   }
 
   /**
@@ -621,13 +659,15 @@ export class MiawClient extends EventEmitter {
 
       // Handle connection state
       if (connection === "close") {
+        const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
         const shouldReconnect = this.handleDisconnect(lastDisconnect);
 
         if (shouldReconnect && this.options.autoReconnect) {
-          this.scheduleReconnect();
+          this.scheduleReconnect(statusCode === DisconnectReason.restartRequired);
         }
       } else if (connection === "open") {
         this.reconnectAttempts = 0;
+        this.fastRestartUsed = false;
         this.updateConnectionState("connected");
         this.emit("ready");
         this.logger.info("Connected to WhatsApp");
@@ -657,9 +697,25 @@ export class MiawClient extends EventEmitter {
     });
 
     // Credentials update
-    this.socket.ev.on("creds.update", async () => {
-      await saveCreds();
-      this.emit("session_saved");
+    this.socket.ev.on("creds.update", () => {
+      const save = saveCreds();
+      this.pendingCredentialsSave = save;
+
+      void save.then(
+        () => {
+          if (this.pendingCredentialsSave === save) {
+            this.pendingCredentialsSave = null;
+          }
+          this.emit("session_saved");
+        },
+        (error) => {
+          if (this.pendingCredentialsSave === save) {
+            this.pendingCredentialsSave = null;
+          }
+          this.logger.error("Failed to save session credentials:", error);
+          this.emit("error", error as Error);
+        }
+      );
     });
 
     // LID mapping update - captures LID to PN (phone number) mappings
@@ -741,6 +797,12 @@ export class MiawClient extends EventEmitter {
       const request = peerDataRequestSessionId
         ? this.pendingHistoryRequests.get(peerDataRequestSessionId)
         : undefined;
+
+      // What the caller asked for is older than everything kept: leave the
+      // chat untrimmed long enough for the caller to read it.
+      if (request) {
+        this.holdMessageTrim(request.jid);
+      }
 
       // Update messages from history
       // Baileys v7: messages is a flat WAMessage[] array (not nested)
@@ -2003,10 +2065,19 @@ export class MiawClient extends EventEmitter {
   /**
    * Schedule reconnection attempt
    */
-  private scheduleReconnect(): void {
+  private scheduleReconnect(fastRestart = false): void {
     // A disposed client must never emit or reschedule — an in-flight attempt can
     // reach here after teardown; bail silently instead of crashing the process.
     if (this.disposed) return;
+
+    // A 515 is usually the post-pairing restart signal, but Baileys can emit it
+    // at other times too. Only the first one before connection opens gets the
+    // zero-delay path; every later 515 remains subject to cap and backoff.
+    const useFastRestart = fastRestart && !this.fastRestartUsed;
+    if (useFastRestart) {
+      this.fastRestartUsed = true;
+      this.reconnectAttempts = 0;
+    }
 
     // Sessions that have never registered (fresh QR/pairing logins) are capped at
     // a small number of attempts: if WhatsApp rejects the registration handshake
@@ -2044,18 +2115,35 @@ export class MiawClient extends EventEmitter {
 
     // Exponential backoff: reconnectDelay, 2x, 4x, ... capped at RECONNECT_MAX_DELAY.
     // Prevents a persistent rejection from producing a tight retry storm.
-    const delay = Math.min(
-      this.options.reconnectDelay * 2 ** (this.reconnectAttempts - 1),
-      TIMEOUTS.RECONNECT_MAX_DELAY
-    );
+    const delay = useFastRestart
+      ? 0
+      : Math.min(
+          this.options.reconnectDelay * 2 ** (this.reconnectAttempts - 1),
+          TIMEOUTS.RECONNECT_MAX_DELAY
+        );
 
     // Emit event but don't set state - let connect() handle the state transition
     this.emit("reconnecting", this.reconnectAttempts);
 
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = setTimeout(async () => {
       this.logger.info(
         `Reconnecting... Attempt ${this.reconnectAttempts} (delay ${delay}ms)`
       );
+
+      // AuthHandler.initialize() reloads credentials from disk. A fast restart
+      // after QR pairing must not race the asynchronous creds.update write.
+      const pendingSave = this.pendingCredentialsSave;
+      if (pendingSave) {
+        try {
+          await pendingSave;
+        } catch {
+          // The event handler already logged and emitted the save failure. Do
+          // not reconnect from disk with stale credentials in that case.
+          return;
+        }
+      }
+
+      if (this.disposed) return;
       this.connect();  // This will set state to "connecting"
     }, delay);
   }
@@ -4068,7 +4156,7 @@ export class MiawClient extends EventEmitter {
   ): StoreMessageResult {
     const chatJid = normalized.from;
     const bucket = this.messagesStore.get(chatJid);
-    const storedMessage = { ...normalized };
+    const storedMessage = this.compactForStore({ ...normalized });
 
     if (bucket) {
       let bucketIndex = this.messageIdIndex.get(chatJid);
@@ -4111,11 +4199,104 @@ export class MiawClient extends EventEmitter {
       );
     }
 
+    this.storedMessageCount++;
+    this.enforceMessageLimits(chatJid);
     this.currentMessageRevision++;
     if (persist) {
       this.saveMessagesToFile();
     }
     return "inserted";
+  }
+
+  /**
+   * The copy of a message that goes into the store: without thumbnail bytes
+   * unless `storeMessageThumbnails` is on. The message itself is not touched.
+   */
+  private compactForStore(message: MiawMessage): MiawMessage {
+    const content = message.raw?.message;
+    if (this.options.storeMessageThumbnails || !content) return message;
+
+    const compact = withoutThumbnails(content);
+    if (compact !== content) {
+      message.raw = Object.assign(
+        Object.create(Object.getPrototypeOf(message.raw)),
+        message.raw,
+        { message: compact }
+      );
+    }
+    return message;
+  }
+
+  /** How many messages over `limit` are tolerated before trimming back to it. */
+  private static trimThreshold(limit: number): number {
+    return limit + Math.max(1, Math.ceil(limit * CACHE_CONFIG.MESSAGES_TRIM_SLACK));
+  }
+
+  /** Leave a chat untrimmed for a while, and forget the holds that ran out. */
+  private holdMessageTrim(chatJid: string): void {
+    const now = Date.now();
+    for (const [jid, until] of this.messageTrimHolds) {
+      if (until <= now) this.messageTrimHolds.delete(jid);
+    }
+    this.messageTrimHolds.set(chatJid, now + TIMEOUTS.LOADED_HISTORY_HOLD);
+  }
+
+  private isMessageTrimHeld(chatJid: string): boolean {
+    const until = this.messageTrimHolds.get(chatJid);
+    return until !== undefined && Date.now() < until;
+  }
+
+  /**
+   * Keep the store within `maxMessagesPerChat` and `maxStoredMessages` after
+   * a message went into `chatJid`. Trimming replaces the chat's array, so an
+   * active checkpoint keeps the snapshot it took.
+   */
+  private enforceMessageLimits(chatJid: string): void {
+    const perChat = this.options.maxMessagesPerChat;
+    const bucket = this.messagesStore.get(chatJid);
+    if (
+      perChat > 0 &&
+      bucket &&
+      bucket.length > MiawClient.trimThreshold(perChat) &&
+      !this.isMessageTrimHeld(chatJid)
+    ) {
+      this.replaceMessageBucket(
+        chatJid,
+        newestMessages(bucket, perChat, CACHE_CONFIG.MESSAGES_MAX_OLD_POLLS_PER_CHAT)
+      );
+    }
+
+    const perInstance = this.options.maxStoredMessages;
+    if (
+      perInstance > 0 &&
+      this.storedMessageCount > MiawClient.trimThreshold(perInstance)
+    ) {
+      this.trimStoredMessages(perInstance);
+    }
+  }
+
+  /** Drop the oldest messages of the instance until `limit` are left. */
+  private trimStoredMessages(limit: number): void {
+    const changed = dropOldestMessages(this.messagesStore, limit, (jid) =>
+      this.isMessageTrimHeld(jid)
+    );
+    for (const [jid, bucket] of changed) {
+      this.replaceMessageBucket(jid, bucket);
+    }
+
+    let total = 0;
+    for (const bucket of this.messagesStore.values()) total += bucket.length;
+    // Still over when the rest cannot go (one message per chat, polls, held
+    // chats): count from the limit again so the next check is not per message.
+    this.storedMessageCount = Math.min(total, limit);
+  }
+
+  private replaceMessageBucket(chatJid: string, bucket: MiawMessage[]): void {
+    const previous = this.messagesStore.get(chatJid);
+    if (previous === bucket) return;
+    this.storedMessageCount -= (previous?.length ?? 0) - bucket.length;
+    this.messagesStore.set(chatJid, bucket);
+    this.messageIdIndex.set(chatJid, this.buildMessageIdIndex(bucket));
   }
 
   private buildMessageIdIndex(
@@ -4154,6 +4335,7 @@ export class MiawClient extends EventEmitter {
     if (!this.messageCheckpointTimer) return;
     clearTimeout(this.messageCheckpointTimer);
     this.messageCheckpointTimer = null;
+    this.messageCheckpointWaitingSince = 0;
   }
 
   /**
@@ -4238,6 +4420,9 @@ export class MiawClient extends EventEmitter {
     this.cancelMessageCheckpointTimer();
     this.messagesStore.clear();
     this.messageIdIndex.clear();
+    this.storedMessageCount = 0;
+    this.messageTrimHolds.clear();
+    this.messageCheckpointStartedAt = 0;
     this.currentMessageRevision = 0;
     this.persistedMessageRevision = 0;
     this.inFlightMessageRevision = 0;
@@ -4245,21 +4430,43 @@ export class MiawClient extends EventEmitter {
     return this.authHandler.clearSession();
   }
 
-  /** Schedule one checkpoint at a fixed deadline without resetting it. */
+  /**
+   * Schedule a checkpoint once the store has been quiet for
+   * MESSAGE_STORE_CHECKPOINT. A checkpoint rewrites the whole store, so a
+   * store that keeps changing gets one per MESSAGE_STORE_CHECKPOINT_INTERVAL:
+   * not sooner after the previous one, whatever the pace of the changes, and
+   * not later after the first change still waiting.
+   */
   private saveMessagesToFile(): void {
-    if (
-      this.messageCheckpointTimer ||
-      this.persistedMessageRevision >= this.currentMessageRevision
-    ) {
+    if (this.persistedMessageRevision >= this.currentMessageRevision) {
       return;
     }
 
+    const now = Date.now();
+    if (this.messageCheckpointTimer) {
+      clearTimeout(this.messageCheckpointTimer);
+    } else {
+      this.messageCheckpointWaitingSince = now;
+    }
+    const interval = TIMEOUTS.MESSAGE_STORE_CHECKPOINT_INTERVAL;
+    const due = Math.min(
+      Math.max(
+        now + TIMEOUTS.MESSAGE_STORE_CHECKPOINT,
+        this.messageCheckpointStartedAt + interval
+      ),
+      this.messageCheckpointWaitingSince + interval
+    );
+
     const timer = setTimeout(() => {
       this.messageCheckpointTimer = null;
+      this.messageCheckpointWaitingSince = 0;
+      this.messageCheckpointStartedAt = Date.now();
       void this.flushMessagesToFile("timer").catch((error) => {
+        // Nothing was written: the next change does not wait out the interval.
+        this.messageCheckpointStartedAt = 0;
         this.logger.warn("Failed to save messages to file:", error);
       });
-    }, TIMEOUTS.MESSAGE_STORE_CHECKPOINT);
+    }, Math.max(0, due - now));
     timer.unref();
     this.messageCheckpointTimer = timer;
   }
@@ -4508,6 +4715,13 @@ export class MiawClient extends EventEmitter {
   /**
    * Load messages from disk
    * Called on connection to restore messages from previous session
+   *
+   * The file is read one message at a time and cut to the store limits while
+   * it is read, so a file written before the limits existed (or with higher
+   * ones) cannot fill the heap: with an instance limit, never more than
+   * about twice that many messages are in memory, whatever the size of the
+   * file. What was cut is then written back. The limits are applied as they
+   * are to a running store: a file this client wrote itself loads as it is.
    */
   private loadMessagesFromFile(): void {
     try {
@@ -4519,35 +4733,115 @@ export class MiawClient extends EventEmitter {
         return;
       }
 
-      const messagesData: unknown = JSON.parse(
-        fs.readFileSync(messagesPath, "utf8")
-      );
-
-      if (
-        !messagesData ||
-        typeof messagesData !== "object" ||
-        Array.isArray(messagesData)
-      ) {
-        return;
-      }
-
+      const perChat = this.options.maxMessagesPerChat;
+      const perInstance = this.options.maxStoredMessages;
+      const chatThreshold = MiawClient.trimThreshold(perChat);
+      const keepPolls = CACHE_CONFIG.MESSAGES_MAX_OLD_POLLS_PER_CHAT;
+      const keepThumbnails = this.options.storeMessageThumbnails;
+      const isHeld = (jid: string): boolean => this.isMessageTrimHeld(jid);
       const loadedStore = new Map<string, MiawMessage[]>();
-      const loadedIndex = new Map<string, Map<string, number>>();
-      let totalMessages = 0;
-      for (const [jid, messages] of Object.entries(messagesData)) {
-        if (!Array.isArray(messages)) continue;
+      let chatJid = "";
+      let bucket: MiawMessage[] = [];
+      let readMessages = 0;
+      let inMemory = 0;
+      let compacted = false;
+      // A file of many chats can be far over the instance limit with every
+      // chat within its own. The instance limit is applied while reading as
+      // well, each time this many messages are in memory.
+      let instanceCheckAt =
+        perInstance > 0 ? 2 * MiawClient.trimThreshold(perInstance) : Infinity;
 
-        const bucket = messages as MiawMessage[];
-        loadedStore.set(jid, bucket);
-        loadedIndex.set(jid, this.buildMessageIdIndex(bucket));
-        totalMessages += bucket.length;
+      const isStore = readMessageStoreFile(messagesPath, {
+        onChat: (jid) => {
+          inMemory -= loadedStore.get(jid)?.length ?? 0;
+          chatJid = jid;
+          bucket = [];
+          loadedStore.set(jid, bucket);
+        },
+        onMessage: (value) => {
+          readMessages++;
+          let message = value as MiawMessage;
+          const content = keepThumbnails ? undefined : message?.raw?.message;
+          const compact = content ? withoutThumbnails(content) : content;
+          if (compact !== content) {
+            message = { ...message, raw: { ...message.raw, message: compact } };
+            compacted = true;
+          }
+          bucket.push(message);
+          inMemory++;
+
+          if (perChat > 0 && bucket.length > chatThreshold && !isHeld(chatJid)) {
+            const kept = newestMessages(bucket, perChat, keepPolls);
+            inMemory -= bucket.length - kept.length;
+            bucket = kept;
+            loadedStore.set(chatJid, bucket);
+          }
+          if (inMemory > instanceCheckAt) {
+            for (const [jid, kept] of dropOldestMessages(loadedStore, perInstance, isHeld)) {
+              inMemory -= (loadedStore.get(jid)?.length ?? 0) - kept.length;
+              loadedStore.set(jid, kept);
+            }
+            bucket = loadedStore.get(chatJid) ?? bucket;
+            // From what is left, not from the limit: one message per chat,
+            // polls and held chats can keep the store over it.
+            instanceCheckAt = inMemory + MiawClient.trimThreshold(perInstance);
+          }
+        },
+      });
+      if (!isStore) return;
+
+      const loadedIndex = new Map<string, Map<string, number>>();
+      let loadedMessages = 0;
+      for (const [jid, messages] of loadedStore) {
+        loadedIndex.set(jid, this.buildMessageIdIndex(messages));
+        loadedMessages += messages.length;
       }
 
       this.messagesStore = loadedStore;
       this.messageIdIndex = loadedIndex;
+      this.storedMessageCount = loadedMessages;
+      if (perInstance > 0 && loadedMessages > MiawClient.trimThreshold(perInstance)) {
+        this.trimStoredMessages(perInstance);
+      }
+
+      let totalMessages = 0;
+      for (const messages of this.messagesStore.values()) {
+        totalMessages += messages.length;
+      }
+      this.storedMessageCount = totalMessages;
       this.logger.info(`Loaded ${totalMessages} messages across ${this.messagesStore.size} chats from disk`);
+
+      const dropped = readMessages - totalMessages;
+      if (dropped > 0) {
+        this.logger.info(
+          `Message store of ${this.options.instanceId} was over its limits: dropped the ${dropped} oldest of ${readMessages} messages`
+        );
+        this.keepUntrimmedMessagesFile(messagesPath);
+      }
+      if (dropped > 0 || compacted) {
+        // Write the smaller store back; until then the file is still the old one.
+        this.currentMessageRevision++;
+        this.saveMessagesToFile();
+      }
     } catch (error) {
       this.logger.warn("Failed to load messages from file:", error);
+    }
+  }
+
+  /**
+   * Keep the store file as it was before its first trim, under a second name
+   * (`messages.json.untrimmed`). A hard link: nothing is copied, and the next
+   * checkpoint replaces `messages.json` without touching it. Only the first
+   * trim does this; clearing the session removes it with everything else.
+   */
+  private keepUntrimmedMessagesFile(messagesPath: string): void {
+    const untrimmedPath = `${messagesPath}.untrimmed`;
+    try {
+      if (fs.existsSync(untrimmedPath)) return;
+      fs.linkSync(messagesPath, untrimmedPath);
+      this.logger.info(`Kept the untrimmed message store at ${untrimmedPath}`);
+    } catch (error) {
+      this.logger.warn("Failed to keep the untrimmed message store:", error);
     }
   }
 

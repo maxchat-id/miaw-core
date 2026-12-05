@@ -1,0 +1,447 @@
+/**
+ * Helpers that keep the message store bounded: which messages stay when a
+ * chat or an instance is over its limit, what is not worth storing, and a
+ * reader for the store file that never holds the whole file in memory.
+ */
+import fs from "node:fs";
+import type { MiawMessage } from "../types/index.js";
+
+const POLL_CREATION_PREFIX = "pollCreationMessage";
+const THUMBNAIL_KEYS = new Set(["jpegThumbnail", "pngThumbnail", "thumbnail"]);
+/** Deep enough for a view-once media message quoted inside another one. */
+const THUMBNAIL_SEARCH_DEPTH = 12;
+
+/** A stored timestamp read back from disk may not be a number. */
+function timestampOf(message: MiawMessage | null | undefined): number {
+  const timestamp =
+    message && typeof message === "object" ? Number(message.timestamp) : NaN;
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+/**
+ * Whether a stored message created a poll. Votes can only be decoded while
+ * that message (and its secret) is still stored, so trimming leaves it.
+ */
+export function isPollCreation(message: MiawMessage | null | undefined): boolean {
+  const content = message && typeof message === "object" ? message.raw?.message : undefined;
+  if (!content || typeof content !== "object") return false;
+  return Object.keys(content).some(
+    (key) => key.startsWith(POLL_CREATION_PREFIX) && content[key]
+  );
+}
+
+/**
+ * The `keep` newest messages of a chat, in their stored order, plus up to
+ * `keepPolls` of the newest polls among the older ones. Newest is by
+ * timestamp, not by position: history is stored after live messages. Among
+ * equal timestamps the one stored later stays.
+ * @returns The same array when nothing has to go
+ */
+export function newestMessages(
+  bucket: MiawMessage[],
+  keep: number,
+  keepPolls = 0
+): MiawMessage[] {
+  if (bucket.length <= keep) return bucket;
+
+  const timestamps = bucket.map(timestampOf);
+  const newestFirst = bucket.map((_, index) => index);
+  newestFirst.sort((a, b) => timestamps[b] - timestamps[a] || b - a);
+
+  const kept = new Uint8Array(bucket.length);
+  for (let rank = 0; rank < keep; rank++) kept[newestFirst[rank]] = 1;
+
+  let polls = 0;
+  for (let rank = keep; rank < newestFirst.length && polls < keepPolls; rank++) {
+    const index = newestFirst[rank];
+    if (isPollCreation(bucket[index])) {
+      kept[index] = 1;
+      polls++;
+    }
+  }
+
+  const result = bucket.filter((_, index) => kept[index] === 1);
+  return result.length === bucket.length ? bucket : result;
+}
+
+/**
+ * Drop the oldest messages of an instance, whatever chat they are in, until
+ * `target` are left. The newest message of every chat and every poll stay, so
+ * the result can still be over `target` when there are that many chats.
+ * An exempt chat is left out altogether: it is neither trimmed nor counted,
+ * so what it holds does not push out the messages of other chats.
+ * @returns The chats that changed, with what is left of them
+ */
+export function dropOldestMessages(
+  store: Iterable<[string, MiawMessage[]]>,
+  target: number,
+  isExempt: (chatJid: string) => boolean = () => false
+): Map<string, MiawMessage[]> {
+  const chats: {
+    jid: string;
+    bucket: MiawMessage[];
+    timestamps: number[];
+    newest: number;
+  }[] = [];
+  const candidates: number[] = [];
+  let total = 0;
+
+  for (const [jid, bucket] of store) {
+    if (isExempt(jid)) continue;
+    total += bucket.length;
+    if (bucket.length < 2) continue;
+
+    const timestamps = bucket.map(timestampOf);
+    let newest = 0;
+    for (let index = 1; index < bucket.length; index++) {
+      if (timestamps[index] >= timestamps[newest]) newest = index;
+    }
+    for (let index = 0; index < bucket.length; index++) {
+      if (index !== newest && !isPollCreation(bucket[index])) {
+        candidates.push(timestamps[index]);
+      }
+    }
+    chats.push({ jid, bucket, timestamps, newest });
+  }
+
+  const changed = new Map<string, MiawMessage[]>();
+  const excess = Math.min(total - target, candidates.length);
+  if (excess <= 0) return changed;
+
+  // Everything older than the cutoff goes, and as many of the cutoff's own
+  // second as it takes: a whole second of a busy chat can be more than the excess.
+  candidates.sort((a, b) => a - b);
+  const cutoff = candidates[excess - 1];
+  let older = 0;
+  while (older < excess && candidates[older] < cutoff) older++;
+  let atCutoff = excess - older;
+
+  for (const { jid, bucket, timestamps, newest } of chats) {
+    const left = bucket.filter((message, index) => {
+      if (index === newest || isPollCreation(message)) return true;
+      if (timestamps[index] < cutoff) return false;
+      if (timestamps[index] === cutoff && atCutoff > 0) {
+        atCutoff--;
+        return false;
+      }
+      return true;
+    });
+    if (left.length !== bucket.length) changed.set(jid, left);
+  }
+  return changed;
+}
+
+function isBinary(value: unknown): boolean {
+  if (value instanceof Uint8Array) return true;
+  // A Buffer read back from the store file.
+  const serialized = value as { type?: unknown; data?: unknown } | null;
+  return (
+    !!serialized &&
+    typeof serialized === "object" &&
+    serialized.type === "Buffer" &&
+    Array.isArray(serialized.data)
+  );
+}
+
+/**
+ * Message content without its thumbnail bytes. A thumbnail is written to the
+ * store file as one number per byte, which makes a media message ten or more
+ * times the size of a text; nothing reads it back from the store.
+ * @returns The same object when it holds no thumbnail; otherwise a copy, so
+ *   the message already handed to listeners keeps its thumbnail
+ */
+export function withoutThumbnails<T>(value: T, depth = 0): T {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    depth > THUMBNAIL_SEARCH_DEPTH ||
+    value instanceof Uint8Array
+  ) {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined;
+    for (let index = 0; index < value.length; index++) {
+      const item = withoutThumbnails(value[index], depth + 1);
+      if (item === value[index]) continue;
+      copy ??= value.slice();
+      copy[index] = item;
+    }
+    return (copy ?? value) as T;
+  }
+
+  const source = value as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  const cloned = (): Record<string, unknown> =>
+    (copy ??= Object.assign(Object.create(Object.getPrototypeOf(source)), source));
+
+  for (const key of Object.keys(source)) {
+    const child = source[key];
+    if (THUMBNAIL_KEYS.has(key) && isBinary(child)) {
+      delete cloned()[key];
+      continue;
+    }
+    const next = withoutThumbnails(child, depth + 1);
+    if (next !== child) cloned()[key] = next;
+  }
+  return (copy ?? value) as T;
+}
+
+const enum Scan {
+  Start,
+  FirstKey,
+  Key,
+  Colon,
+  Value,
+  FirstElement,
+  Element,
+  AfterElement,
+  AfterValue,
+  End,
+}
+
+const enum Capture {
+  None,
+  Container,
+  String,
+  Literal,
+}
+
+type CaptureTarget = "key" | "element" | "ignored";
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const COMMA = 0x2c;
+const COLON = 0x3a;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+const OPEN_BRACKET = 0x5b;
+const CLOSE_BRACKET = 0x5d;
+
+function isWhitespace(byte: number): boolean {
+  return byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09;
+}
+
+/**
+ * Read a message-store file (`{"<chatJid>":[<message>,...],...}`) one message
+ * at a time. The file is read in chunks and each message is parsed on its
+ * own, so memory stays at what the caller keeps: a store file far larger than
+ * the heap can be loaded and cut down while it is read.
+ *
+ * A top-level value that is not an array is skipped, like the whole-file
+ * parse it replaces did.
+ * @param filePath - Store file to read
+ * @param handlers - `onChat` is called when a chat's array starts,
+ *   `onMessage` for each of its elements, in file order
+ * @param chunkBytes - Bytes read from the file at a time
+ * @returns false when the file holds valid-looking JSON that is not an object
+ * @throws SyntaxError when the file is not valid JSON
+ */
+export function readMessageStoreFile(
+  filePath: string,
+  handlers: {
+    onChat: (chatJid: string) => void;
+    onMessage: (message: unknown) => void;
+  },
+  chunkBytes = 1024 * 1024
+): boolean {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(chunkBytes);
+    // Both are also set by the closures below, which assignment narrowing
+    // does not see: the casts keep their full type.
+    let state = Scan.Start as Scan;
+    let key = "";
+
+    // The value being cut out of the stream, which may span chunks.
+    let capture = Capture.None as Capture;
+    let target: CaptureTarget = "ignored";
+    let captureFrom = 0;
+    let earlier: Buffer[] = [];
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let offset = 0;
+
+    const fail = (index: number): never => {
+      throw new SyntaxError(
+        `Unexpected byte in message store at position ${offset + index}`
+      );
+    };
+
+    const begin = (byte: number, index: number, what: CaptureTarget): void => {
+      target = what;
+      captureFrom = index;
+      inString = false;
+      escaped = false;
+      if (byte === OPEN_BRACE || byte === OPEN_BRACKET) {
+        capture = Capture.Container;
+        depth = 1;
+      } else if (byte === QUOTE) {
+        capture = Capture.String;
+        inString = true;
+      } else {
+        capture = Capture.Literal;
+      }
+    };
+
+    const finish = (end: number): void => {
+      const text =
+        earlier.length === 0
+          ? chunk.toString("utf8", captureFrom, end)
+          : Buffer.concat([...earlier, chunk.subarray(captureFrom, end)]).toString("utf8");
+      earlier = [];
+      capture = Capture.None;
+
+      const value: unknown = JSON.parse(text);
+      if (target === "key") {
+        key = value as string;
+        state = Scan.Colon;
+      } else if (target === "element") {
+        handlers.onMessage(value);
+        state = Scan.AfterElement;
+      } else {
+        state = Scan.AfterValue;
+      }
+    };
+
+    for (;;) {
+      const length = fs.readSync(fd, chunk, 0, chunkBytes, null);
+      if (length === 0) break;
+      captureFrom = 0;
+      let index = 0;
+
+      while (index < length) {
+        if (capture !== Capture.None) {
+          if (inString) {
+            // Most of a store file is string content: stay in a tight loop.
+            while (index < length) {
+              const byte = chunk[index++];
+              if (escaped) {
+                escaped = false;
+              } else if (byte === BACKSLASH) {
+                escaped = true;
+              } else if (byte === QUOTE) {
+                inString = false;
+                break;
+              }
+            }
+            if (!inString && capture === Capture.String) finish(index);
+            continue;
+          }
+
+          const byte = chunk[index];
+          if (capture === Capture.Literal) {
+            if (
+              isWhitespace(byte) ||
+              byte === COMMA ||
+              byte === CLOSE_BRACKET ||
+              byte === CLOSE_BRACE
+            ) {
+              // The delimiter belongs to the surrounding structure.
+              finish(index);
+            } else {
+              index++;
+            }
+            continue;
+          }
+
+          index++;
+          if (byte === QUOTE) {
+            inString = true;
+          } else if (byte === OPEN_BRACE || byte === OPEN_BRACKET) {
+            depth++;
+          } else if (byte === CLOSE_BRACE || byte === CLOSE_BRACKET) {
+            if (--depth === 0) finish(index);
+          }
+          continue;
+        }
+
+        const byte = chunk[index];
+        if (isWhitespace(byte)) {
+          index++;
+          continue;
+        }
+
+        switch (state) {
+          case Scan.Start:
+            if (byte !== OPEN_BRACE) return false;
+            state = Scan.FirstKey;
+            index++;
+            break;
+          case Scan.FirstKey:
+          case Scan.Key:
+            if (byte === QUOTE) {
+              begin(byte, index, "key");
+            } else if (byte === CLOSE_BRACE && state === Scan.FirstKey) {
+              state = Scan.End;
+            } else {
+              fail(index);
+            }
+            index++;
+            break;
+          case Scan.Colon:
+            if (byte !== COLON) fail(index);
+            state = Scan.Value;
+            index++;
+            break;
+          case Scan.Value:
+            if (byte === OPEN_BRACKET) {
+              handlers.onChat(key);
+              state = Scan.FirstElement;
+            } else {
+              begin(byte, index, "ignored");
+            }
+            index++;
+            break;
+          case Scan.FirstElement:
+          case Scan.Element:
+            if (byte === CLOSE_BRACKET) {
+              if (state === Scan.Element) fail(index);
+              state = Scan.AfterValue;
+            } else {
+              begin(byte, index, "element");
+            }
+            index++;
+            break;
+          case Scan.AfterElement:
+            if (byte === COMMA) {
+              state = Scan.Element;
+            } else if (byte === CLOSE_BRACKET) {
+              state = Scan.AfterValue;
+            } else {
+              fail(index);
+            }
+            index++;
+            break;
+          case Scan.AfterValue:
+            if (byte === COMMA) {
+              state = Scan.Key;
+            } else if (byte === CLOSE_BRACE) {
+              state = Scan.End;
+            } else {
+              fail(index);
+            }
+            index++;
+            break;
+          default:
+            fail(index);
+        }
+      }
+
+      if (capture !== Capture.None) {
+        // The read buffer is reused: keep a copy of the unfinished value.
+        earlier.push(Buffer.from(chunk.subarray(captureFrom, length)));
+      }
+      offset += length;
+    }
+
+    if (state !== Scan.End) {
+      throw new SyntaxError("Unexpected end of message store");
+    }
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
+}

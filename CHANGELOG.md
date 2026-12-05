@@ -7,14 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The message store no longer grows without limit.** Every message ever
+  received used to stay in memory and in `messages.json`, and the whole store
+  was rewritten once a second while messages kept arriving. An instance in busy
+  groups reached a store of well over 100 MB and the process ran out of heap,
+  disconnecting every instance it hosted. The store now keeps the newest
+  `maxMessagesPerChat` messages of each chat (default 500) and at most
+  `maxStoredMessages` per instance (default 10000; over it the oldest go first,
+  whatever chat they are in). `0` switches a limit off. Always kept: the newest
+  message of each chat, up to 20 older polls per chat (their votes need them),
+  and, for two minutes, older messages loaded with `loadMoreMessages()`.
+  A chat or an instance may run a tenth over its limit before it is cut back.
+- **A store file over the limits is cut down while it is read.** `messages.json`
+  is read one message at a time instead of parsed whole, and both limits are
+  applied as it is read, so a file larger than the heap loads. The first time
+  messages are dropped this way the old file is kept next to it as
+  `messages.json.untrimmed` (a hard link, no copy).
+
 ### Changed
 
 - Message history now persists through compact, asynchronous, atomic checkpoints
   instead of rewriting the full store synchronously for every live message.
-  Bursts coalesce behind a fixed one-second deadline, large snapshots yield to
-  the event loop, and graceful `disconnect()` / `dispose()` flush the latest
-  revision. `SIGKILL` or host power loss can still lose changes since the last
-  completed checkpoint; the previous checkpoint remains valid.
+  A checkpoint is written once the store has been quiet for a second. A store
+  that keeps changing gets one every ten seconds: not sooner after the previous
+  one, whatever the pace of the messages, and not later after the first change
+  still waiting. Large snapshots yield to the event loop, and graceful
+  `disconnect()` / `dispose()` flush the latest revision. `SIGKILL` or host
+  power loss can still lose changes since the last completed checkpoint; the
+  previous checkpoint remains valid.
+- Stored messages no longer hold media thumbnails (`jpegThumbnail` and the
+  like), which made a stored media message ten or more times larger. The
+  message handed to `message` listeners is unchanged. A quote or forward of a
+  stored media message goes out without its preview thumbnail; set
+  `storeMessageThumbnails: true` to keep them.
 
 ## [1.11.0] - 2026-08-15
 

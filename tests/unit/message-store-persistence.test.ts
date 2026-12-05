@@ -33,6 +33,8 @@ jest.unstable_mockModule("@whiskeysockets/baileys", () => ({
 }));
 
 const { MiawClient } = await import("../../src/client/MiawClient.js");
+const { TIMEOUTS } = await import("../../src/constants/timeouts.js");
+const INTERVAL = TIMEOUTS.MESSAGE_STORE_CHECKPOINT_INTERVAL;
 
 const CHAT_COUNT = 500;
 const HISTORY_MESSAGE_COUNT = 10_000;
@@ -134,7 +136,7 @@ describe("message-store persistence scheduling", () => {
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
   });
 
-  it("uses a new fixed deadline for a later live window", async () => {
+  it("uses a new deadline for a later live window", async () => {
     jest.useFakeTimers();
     const ctx = makeClient();
 
@@ -142,6 +144,7 @@ describe("message-store persistence scheduling", () => {
     await jest.advanceTimersByTimeAsync(1000);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
 
+    await jest.advanceTimersByTimeAsync(INTERVAL);
     await ctx.emitUpsert(textMessage("LIVE-2", 0));
     await jest.advanceTimersByTimeAsync(999);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
@@ -149,7 +152,28 @@ describe("message-store persistence scheduling", () => {
     expect(ctx.checkpoint).toHaveBeenCalledTimes(2);
   });
 
-  it("does not push the first deadline back under continuous traffic", async () => {
+  it("does not checkpoint again within the interval, however the changes are paced", async () => {
+    jest.useFakeTimers();
+    const ctx = makeClient();
+
+    await ctx.emitUpsert(textMessage("LIVE-0", 0));
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
+
+    // A message every two seconds: each one is followed by a quiet second.
+    for (let index = 1; index <= 4; index++) {
+      await ctx.emitUpsert(textMessage(`LIVE-${index}`, index));
+      await jest.advanceTimersByTimeAsync(2000);
+    }
+    await ctx.emitUpsert(textMessage("LIVE-5", 5));
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(ctx.checkpoint).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a quiet second while traffic continues", async () => {
     jest.useFakeTimers();
     const ctx = makeClient();
 
@@ -158,10 +182,37 @@ describe("message-store persistence scheduling", () => {
       await jest.advanceTimersByTimeAsync(200);
       await ctx.emitUpsert(textMessage(`LIVE-${index}`, index));
     }
+    await jest.advanceTimersByTimeAsync(999);
     expect(ctx.checkpoint).not.toHaveBeenCalled();
 
-    await jest.advanceTimersByTimeAsync(200);
+    await jest.advanceTimersByTimeAsync(1);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it("checkpoints a store that keeps changing once per interval", async () => {
+    jest.useFakeTimers();
+    const ctx = makeClient();
+
+    // One message every half second: never a quiet second.
+    await ctx.emitUpsert(textMessage("LIVE-0", 0));
+    for (let index = 1; index < 20; index++) {
+      await jest.advanceTimersByTimeAsync(500);
+      await ctx.emitUpsert(textMessage(`LIVE-${index}`, index));
+    }
+    await jest.advanceTimersByTimeAsync(499);
+    expect(ctx.checkpoint).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
+
+    // Still busy: the next one comes a full interval later.
+    for (let index = 20; index < 40; index++) {
+      await ctx.emitUpsert(textMessage(`LIVE-${index}`, index));
+      await jest.advanceTimersByTimeAsync(index < 39 ? 500 : 499);
+    }
+    expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(ctx.checkpoint).toHaveBeenCalledTimes(2);
   });
 
   it("does not schedule duplicates but schedules placeholder upgrades", async () => {
@@ -178,11 +229,11 @@ describe("message-store persistence scheduling", () => {
 
     await ctx.emitUpsert(placeholderMessage("UPGRADE", 0));
     await ctx.emitUpsert(textMessage("UPGRADE", 0));
-    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(INTERVAL);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(2);
   });
 
-  it("gives mutations during an active checkpoint the next fixed deadline", async () => {
+  it("gives mutations during an active checkpoint the next deadline", async () => {
     jest.useFakeTimers();
     const ctx = makeClient();
     let releaseCheckpoint!: () => void;
@@ -196,7 +247,7 @@ describe("message-store persistence scheduling", () => {
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
 
     await ctx.emitUpsert(textMessage("LIVE-2", 0));
-    await jest.advanceTimersByTimeAsync(999);
+    await jest.advanceTimersByTimeAsync(INTERVAL - 1);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1);
     expect(ctx.checkpoint).toHaveBeenCalledTimes(2);
@@ -508,7 +559,7 @@ describe("message-store atomic checkpoints", () => {
     await firstStarted;
 
     store(client, "B", true);
-    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(INTERVAL);
     expect(write).toHaveBeenCalledTimes(1);
 
     releaseFirstWrite();
