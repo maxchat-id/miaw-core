@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). Berikutnya T12.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). Berikutnya T13.
 
 ## Goal
 
@@ -269,6 +269,39 @@ Script: `tests/performance/sqlite-message-store.t11.ts` (`crash` / `migrate` / `
   DB 191 MB. RSS naik sampai menit 16 (224 MB) lalu datar 224–225 MB s/d menit 60; heap 23 MB tetap; lag p99 18 ms.
   ✅ Stabil.
 
+## Hasil T12 (2026-12-05) — unified review pi-review
+
+Reviewer: `pi-review` (openai-codex/gpt-5.6-sol) atas bundle plan.md + diff core `ac17241..HEAD` + diff miaw-api
+`d05621e..a97767c`. 5 temuan, semua klaim file:line diverifikasi ke kode. Disposisi oleh user:
+
+| # | Temuan | Disposisi |
+|---|---|---|
+| F1 P1 | miaw-api `replaceProxy` hanya `disconnect()` client lama → DB, timer retensi, cache tetap hidup per penggantian proxy | **Diperbaiki**: `dispose()` (`src/services/InstanceManager.ts:436`), test assert `dispose` |
+| F2 P2 | Warm cache saat `open()` me-ranking seluruh tabel (`row_number()`), blok sinkron naik linear dengan isi DB | **Diperbaiki** (user: "cek dulu, kalau benar perbaiki"), lihat ukuran di bawah |
+| F3 P2 | PATCH retensi kembali sebelum prune DB selesai | **Ditolak**: sesuai desain (cache + pending dipangkas sinkron, DB menyusul per chunk; berlaku eventual) |
+| F4 P2 | `messages.json` JSON valid tapi bukan objek chat → ditandai migrated tanpa warning | **Diperbaiki**: `SyntaxError` → tidak ditandai, warn, dicoba lagi di connect berikut (sama dengan file korup) |
+| F5 P3 | Handler `error` miaw-api membuang `error.code` (D11 minta `code` terstruktur) | **Diperbaiki**: field `code` di log `Instance error` |
+
+**F2 — ukuran (dev-mis, Node 22.21, satu proses, median 5 `open()`, payload ±250 B, limit 500/chat + 10k):**
+
+| Baris / chat | Lama | Baru |
+|---|---|---|
+| 10k / 300 | 105 ms | 150 ms |
+| 100k / 300 | 322 ms | 280 ms |
+| 300k / 300 | 563 ms | 261 ms |
+| 300k / 5000 | 606 ms | 466 ms |
+| 1M / 300 | 1865 ms | 420 ms |
+| 1M / 2000 (80% di 5% chat) | 1666 ms | 391 ms |
+
+Algoritma baru (`warm()`): chat diurutkan dari baris terbarunya (`warmChats`); tiap chat dibaca terbaru dulu dari
+covering index `(chat_jid, ts, seq)` hanya untuk baris > batas; setelah 10k terkumpul, batas = baris ke-10k →
+chat/baris lebih tua dilewati; payload diambil per `seq` untuk yang tersimpan saja. Biaya mengikuti jumlah chat +
+10k payload, bukan isi DB. Isi cache identik dengan versi lama di semua kasus. Test ekuivalensi acak (20 chat,
+3 nilai ts → banyak ts kembar di batas) vs oracle ranking penuh; 3 mutasi logika batas tertangkap.
+
+Verifikasi: core `npm run build` + `npm run lint` bersih, `tests/unit` 31 suite / 607 hijau; miaw-api `pnpm build` +
+`pnpm lint` bersih, `vitest --no-file-parallelism` 38 file / 455 hijau. Semua dijalankan serial, RAM puncak 85%.
+
 ## Decisions log
 
 | Tanggal | Keputusan | Alasan |
@@ -320,3 +353,6 @@ Script: `tests/performance/sqlite-message-store.t11.ts` (`crash` / `migrate` / `
 | 2026-12-05 | T10b: query `limit` tanpa default di schema (default 50 dari core saat `before` saja); tanpa keduanya = cache; v2 `data.nextCursor` selalu ada (`null` di halaman akhir, pola catalog/newsletters); v1 meneruskan `result` apa adanya; cursor asing → core `success:false` → 400 | Default di schema akan membuat `limit` selalu ada → semantik lama rusak |
 | 2026-12-05 | T11: `MIGRATION_BATCH` 5000 → **1000** (revisi D2; test resume: sisa 2000 → 500 agar tetap < 1 batch) | Batch 5000 = commit sinkron ~170 ms → lag p99 178 ms (AC < 100 ms gagal). 1000 → p99 38 ms, waktu sama/lebih cepat; 500 → 41 ms, 250 → 30 ms. Pilihan user |
 | 2026-12-05 | T11: D8 (maks 2 migrasi bersamaan) **tetap** | Heap puncak 1 migrasi 150 MB = +67 MB → 2 bersamaan ±135 MB; waktu 4,6 s/150 MB → antrean pendek |
+| 2026-12-05 | T12: F1, F4, F5 diperbaiki; F3 ditolak (retensi eventual sesuai desain) | Disposisi user atas pi-review |
+| 2026-12-05 | T12 F2: warm cache pakai seleksi top-k per chat dengan batas berjalan, tetap sinkron (bukan async/yield) | Ukur dulu atas permintaan user: lama 1,9 s di 1M baris → 0,4 s; `open()` sinkron dipertahankan agar kontrak `connect` tidak berubah; +45 ms di DB 10k diterima |
+| 2026-12-05 | Benchmark/test dijalankan serial dengan RAM guard (kill ≥ 90%); benchmark berat di dev-mis (folder sementara, `nice`/`ionice`, dihapus setelahnya) | Permintaan user; `/tmp` lokal = tmpfs (RAM) dan `/home` lokal 99% |

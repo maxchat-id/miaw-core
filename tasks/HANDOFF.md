@@ -4,30 +4,33 @@ Issue: https://github.com/maxchat-id/miaw-core/issues/16 (label enhancement, ass
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 
-## 1. Yang baru selesai (sesi 2026-12-05, ke-13) — T11 crash + migrasi 150 MB + soak 1 jam
+## 1. Yang baru selesai (sesi 2026-12-05, ke-14) — T12 unified review + remediasi
 
-Angka lengkap: plan.md "Hasil T11". Ringkas:
-- Crash kill -9: 20 ronde `put` → 0 hilang, integrity ok; 5 ronde migrasi di-kill → resume, total tepat.
-- Migrasi 154,8 MB / 115k pesan: batch 5000 → lag p99 178 ms (AC gagal) → **`MIGRATION_BATCH` = 1000**
-  (keputusan user) → p99 38 ms, 4,6 s, heap +67 MB. D8 (maks 2 bersamaan) tetap.
-- Instance lain saat migrasi: open 128 ms vs baseline 145 ms → tidak terblokir.
-- Soak 60 menit: 797k put, RSS datar 224–225 MB dari menit 16 s/d 60, heap 23 MB, lag p99 18 ms.
+pi-review (GPT, outside voice) atas plan.md + diff core `ac17241..HEAD` + diff miaw-api `d05621e..a97767c`:
+5 temuan, semua diverifikasi. Disposisi user: F1/F2/F4/F5 diperbaiki, F3 ditolak. Detail + angka: plan.md "Hasil T12".
+- F2 (warm cache): terbukti — `open()` lama naik linear (1M baris: 1,9 s). Algoritma top-k per chat → 0,4 s.
+  Diukur di dev-mis (lokal tidak layak: `/tmp` tmpfs = RAM, `/home` 99%).
 
-Verifikasi: `npm run build`, `tests/unit` 31 suite / 605 hijau, `npm run lint` bersih (setelah ubah batch).
-miaw-api tidak disentuh sesi ini.
+Verifikasi (serial, RAM guard): core build + lint bersih, `tests/unit` 31/607; miaw-api build + lint bersih,
+vitest 38/455.
 
-## 2. File berubah (commit `6270f71`)
+## 2. File berubah (core `05aca57`, miaw-api `07ad0de`, docs commit terpisah; semua sudah di-push)
 
-- `src/utils/sqlite-message-store.ts:62` `MIGRATION_BATCH` 5000 → 1000.
-- `tests/unit/sqlite-message-store.test.ts:410-433` test resume: sisa 2000 → 500 (harus < 1 batch).
-- `tests/performance/sqlite-message-store.t11.ts` (baru): script `crash` / `migrate [MB]` / `soak [menit]`.
-- `tasks/{HANDOFF,plan,todo}.md`: hasil T11, 2 baris Decisions log, centang T11 (commit docs terpisah).
-Sebelumnya: core T9 `5056f94`, T10 `0ecb47d`; miaw-api T10 `1a008f2`, T10b `a97767c` (belum di-push).
+miaw-core (`05aca57`):
+- `src/utils/sqlite-message-store.ts`: statement `warm` → `warmChats` + `warmChat` + `payloadOf`; `warm()` baru
+  (top-k per chat dengan batas berjalan); `runMigration` lempar `SyntaxError` bila reader mengembalikan `false` (F4).
+- `tests/unit/sqlite-message-store.test.ts`: test ekuivalensi warm vs oracle (PRNG minstd, 3 nilai ts); test F4.
+miaw-api (`07ad0de`, branch `feat/16-sqlite-message-store`):
+- `src/services/InstanceManager.ts`: `replaceProxy` → `dispose()` (F1); log `Instance error` + `code` (F5).
+- `test/unit/services/InstanceManager.test.ts`: assert `dispose` di test replaceProxy; test `code` (menunggu
+  `persistQueue` agar tulis registry tidak bocor ke test berikutnya).
+- `tasks/{HANDOFF,plan,todo}.md` (core): Hasil T12, 3 baris Decisions log, centang T12.
+Sebelumnya: core T11 `6270f71`; miaw-api T10 `1a008f2`, T10b `a97767c`.
 
 ## 3. Keputusan
 
-Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12. Baru sesi ini: lihat
-Decisions log baris 2026-12-05 "T11:" (batch migrasi 1000 pilihan user karena p99 178 ms; D8 tetap).
+Ledger R1–R11 di plan-review*.md, Decisions log di plan.md. Jangan ulangi D1–D12. Baru sesi ini: baris
+2026-12-05 "T12:" (F3 ditolak; F2 tetap sinkron, +45 ms di DB kecil diterima) dan aturan test serial + RAM guard.
 
 ## 4. Setengah jalan / masalah diketahui
 
@@ -40,14 +43,14 @@ Decisions log baris 2026-12-05 "T11:" (batch migrasi 1000 pilihan user karena p9
   config yang sama → nilai tetap benar.
 - Migrasi: batch dikomit sinkron di callback parser (tanpa yield antar-batch dalam satu chunk 1 MB); dengan
   batch 1000 lag p99 38 ms — cukup, tidak diubah lebih jauh.
-- Warm cache saat `open()` (≤10k pesan) blok sinkron ±145 ms per instance; restore miaw-api dengan banyak
-  instance = N × 145 ms jeda beruntun. Bukan regresi AC; angkat di T12.
-- Migrasi file korup permanen dicoba ulang (dan gagal) di setiap `connect` — hanya warn.
+- Warm cache tetap sinkron: ±150–470 ms per `open()` (dev-mis), tidak lagi tumbuh dengan isi DB (T12 F2). Restore
+  miaw-api dengan N instance = N jeda terpisah (restore yield antar client).
+- Migrasi file korup permanen (termasuk JSON salah bentuk, F4) dicoba ulang (dan gagal) di setiap `connect` — hanya warn.
 - `connect()` yang gagal di langkah auth (error generik, `autoReconnect:false`) meninggalkan state
   `connecting` — perilaku lama (catch di `src/client/MiawClient.ts:~516`); test me-reset state manual
   (`tests/unit/message-store-client.test.ts:251`).
 - `update()` yang gagal ditulis hanya ter-report, tidak diantre (`src/utils/sqlite-message-store.ts:314`); hilang saat restart.
-- Warm cache (`src/utils/sqlite-message-store.ts:455`) tidak menyertakan poll lama di luar batas per chat
+- Warm cache tidak menyertakan poll lama di luar batas per chat
   (memory load menyimpannya); `get` tetap jatuh ke DB.
 - Docs (`docs/USAGE.md`, `docs/CLI.md`, docs miaw-api) belum menyebut `messageStore`, paging (core + query API), `getStoredMessage` → T13.
 - `npm test` ikut menjalankan `tests/integration` (butuh koneksi WA nyata). Untuk unit pakai
@@ -56,17 +59,17 @@ Decisions log baris 2026-12-05 "T11:" (batch migrasi 1000 pilihan user karena p9
 - Masalah lama tetap: Node PROD belum diverifikasi (sebelum T16); PR #15 belum dibuka; PR #14 masih open.
   Branch miaw-api lokal `fix/core-8-message-store-shutdown` (2 commit tidak ada di `fix/bound-message-store`) tidak disentuh.
 
-## 5. Next task: T12 — unified review (pi-review) → remediasi → full suite
+## 5. Next task: T13 — AC (dan TC bila perlu) sesuai PR final + docs
 
-1. Siapkan bahan review: ringkas desain dari plan.md (D1–D12, Remediasi, Hasil T11) ke file scratchpad.
-2. Review diff branch core (`main...feat/16-sqlite-message-store`) + miaw-api (`feat/16-sqlite-message-store`)
-   lewat pi sebagai outside voice (aturan `~/.claude/CLAUDE.md` + `~/.claude/WORKFLOW.md`; Claude subagent
-   hanya fallback bila `pi-review` exit non-zero). Klaim file:line diverifikasi sebelum ditindaklanjuti.
-   Bawa juga temuan T11: warm cache sinkron ±145 ms per open (§4).
-3. Disposisi tiap temuan bersama user; remediasi yang disetujui user → full suite core + api (§6).
+1. Sesuaikan body/AC issue #16 dengan implementasi final: payload JSON compact (bukan blob proto), file asli
+   **tidak** di-rename `.migrated`, `DELETE /instances/:id` **tidak** menghapus DB, paging `limit`/`before`/`nextCursor`,
+   batch migrasi 1000, warm cache top-k. Dua versi AC (QA non-teknis + teknis) per `~/.claude/WORKFLOW.md`.
+2. Docs: `docs/USAGE.md`, `docs/CLI.md`, docs miaw-api — `messageStore`, `messageRetentionDays`, paging, `getStoredMessage`,
+   env `MESSAGE_STORE`/`MESSAGE_RETENTION_DAYS`.
+3. Sync AC ke issue + Delivery Desk Spec (skill `delivery-desk`).
 
-Acceptance T12: temuan review didisposisi (diperbaiki / ditolak dengan alasan) dan dicatat di plan.md, full suite
-hijau, todo T12 dicentang. Lalu T13 (AC + docs).
+Acceptance T13: AC/TC di issue #16 cocok dengan kode final, docs menyebut semua opsi/route baru, todo T13 dicentang.
+Lalu T14 (PR core + api).
 
 ## 6. Perintah test
 
@@ -100,4 +103,7 @@ npm run lint
 pnpm install && pnpm build && pnpm lint && pnpm test   # revert pnpm-lock.yaml bila install mengubahnya
 ```
 
+Aturan user: test dijalankan **serial**, RAM jangan tembus 90% (`/tmp` lokal = tmpfs). miaw-api pakai
+`pnpm exec vitest run --no-file-parallelism`. Benchmark berat boleh di dev-mis (folder sementara, `nice -n 19 ionice -c3`,
+hapus setelahnya; dari background pakai `/usr/bin/ssh -T`, alias `ssh` = kitten butuh TTY).
 Jangan jalankan suite integrasi di dev-mis.

@@ -21,7 +21,7 @@
 
 ## Phase 3 — Verifikasi + review
 - [x] T11 Crash-safety (kill saat tulis) + soak 1 jam RSS stabil + migrasi file ±150 MB — batch migrasi 5000→1000 (lag p99 178→38 ms); hasil di plan.md "Hasil T11"
-- [ ] T12 Unified review (pi-review) → remediasi → full suite
+- [x] T12 Unified review (pi-review) → remediasi → full suite — F1/F2/F4/F5 diperbaiki, F3 ditolak; core 31/607, api 38/455 — `05aca57`, miaw-api `07ad0de`
 - [ ] T13 Update AC (dan TC bila perlu) agar sesuai PR final; sync ke issue + Delivery Desk Spec
 
 ## Phase 4 — Ship
