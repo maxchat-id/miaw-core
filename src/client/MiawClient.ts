@@ -2042,6 +2042,8 @@ export class MiawClient extends EventEmitter {
         }
       },
       () => this.updateConnectionState("disconnected"),
+      // After the last write above; stops a migration after its running batch.
+      () => this.messageStore.close(),
     ]);
   }
 

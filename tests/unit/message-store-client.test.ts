@@ -300,6 +300,52 @@ describe.each(["memory", "sqlite"] as const)("on the %s store", (kind) => {
   });
 });
 
+describe("sqlite store lifecycle", () => {
+  let client: any;
+
+  beforeEach(async () => {
+    client = makeClient("sqlite");
+    await start(client);
+    client.connectionState = "disconnected";
+    client.storeMessage(message("m1"));
+  });
+
+  it("keeps the database open across disconnect", async () => {
+    await client.disconnect();
+
+    expect(client.getStoredMessage("m1")?.id).toBe("m1");
+    expect(client.storeMessage(message("m2"))).toBe("inserted");
+  });
+
+  it("closes the database on dispose, keeping what it stored", async () => {
+    const store = client.messageStore;
+
+    await client.dispose();
+
+    expect(store.get(CHAT_A, "m1")).toBeUndefined();
+    const next = makeClient("sqlite");
+    await start(next);
+    expect(next.getStoredMessage("m1")?.id).toBe("m1");
+  });
+
+  it("does not store a poll vote that arrives after the session is cleared", async () => {
+    client.storeMessage(
+      message("poll", {
+        raw: { key: { id: "poll", remoteJid: CHAT_A }, message: { pollCreationMessage: {} } },
+      })
+    );
+    const votes: unknown[] = [];
+    client.on("poll_vote", (vote: unknown) => votes.push(vote));
+
+    client.clearSession();
+    await client.handlePollVote({ id: "poll", remoteJid: CHAT_A }, [{ vote: 1 }]);
+    await start(client);
+
+    expect(votes).toEqual([]);
+    expect(client.getStoredMessage("poll")).toBeUndefined();
+  });
+});
+
 describe("message retention", () => {
   const DAY = 86_400;
   const now = () => Math.floor(Date.now() / 1000);
