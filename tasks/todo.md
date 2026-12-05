@@ -22,7 +22,7 @@
 ## Phase 3 — Verifikasi + review
 - [x] T11 Crash-safety (kill saat tulis) + soak 1 jam RSS stabil + migrasi file ±150 MB — batch migrasi 5000→1000 (lag p99 178→38 ms); hasil di plan.md "Hasil T11"
 - [x] T12 Unified review (pi-review) → remediasi → full suite — F1/F2/F4/F5 diperbaiki, F3 ditolak; core 31/607, api 38/455 — `05aca57`, miaw-api `07ad0de`
-- [ ] T13 Update AC (dan TC bila perlu) agar sesuai PR final; sync ke issue + Delivery Desk Spec
+- [x] T13 Update AC (dan TC bila perlu) agar sesuai PR final; sync ke issue + Delivery Desk Spec — issue #16 body baru, Delivery Desk MC-640 step 2, docs core + miaw-api (belum di-commit)
 
 ## Phase 4 — Ship
 - [ ] T14 PR core + api (link #16, #15, #8)
