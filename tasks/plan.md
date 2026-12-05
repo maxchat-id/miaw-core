@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). T13 **selesai** (2026-12-06: AC issue #16, docs, Delivery Desk MC-640). T14 **selesai** (2026-12-06: PR core #18 + api #9 bertumpuk di atas PR #15 core #17 + api #8; MC-640 step 3). T15 **berjalan** (2026-12-06: dev-mis mode sqlite, QA sebagian lulus; hasil di "Hasil T15"; sisa: verifikasi setelah rescan pasca-logout, AC non-teknis 1 24 jam).
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); T10b paging miaw-api **selesai** (`a97767c`); CP1 hijau. T11 **selesai** (`6270f71`; hasil di "Hasil T11"; `MIGRATION_BATCH` 5000→1000). T12 **selesai** (`05aca57`, miaw-api `07ad0de`; disposisi di "Hasil T12"). T13 **selesai** (2026-12-06: AC issue #16, docs, Delivery Desk MC-640). T14 **selesai** (2026-12-06: PR core #18 + api #9 bertumpuk di atas PR #15 core #17 + api #8; MC-640 step 3). T15 **berjalan** (2026-12-06: dev-mis mode sqlite, QA sebagian lulus; hasil di "Hasil T15"; N8 lulus dengan AC 8 direvisi; sisa: AC non-teknis 1 24 jam).
 
 ## Goal
 
@@ -322,8 +322,8 @@ Instance tenant `d0EpQi3K2IplkFAOwHXOzsbVYelyzg0u` (nomor `6289521850468`), HP c
 | N2/N3 > 500 pesan | lulus dengan catatan | tidak dibanjiri (risiko flag spam, disetujui user); jalur DB dibuktikan unit/T12 |
 | N3/N4/N5/N7 | lulus (dikonfirmasi user di HP) | reply-quote pesan pra-sqlite, 👍, edit+hapus setelah restart, quote gambar setelah restart, quote di luar retensi tanpa quote |
 | N6 Inbox | lulus (user) | pesan masuk muncul sekali walau 6× reconnect. Pesan keluar via API langsung tidak masuk Inbox = perilaku lama (`selfSentIds`, `src/client/MiawClient.ts:1066-1085`), diabaikan |
-| N8 logout | **setengah** | logout sudah; menunggu rescan → quote "Pesan text 1" (`AC7501A97E50175E268431093BABA6FA`) harus tanpa quote |
-| N1 24 jam | **belum** | butuh observasi 24 jam |
+| N8 logout | lulus (AC 8 direvisi; quote tampil di HP, dikonfirmasi user) | Logout API 21:2xZ → folder sesi 0 file. Rescan `6289521850468:20` 21:27:58Z → history sync isi ulang DB 1755 baris (79 di chat customer), termasuk "Pesan text 1" `AC7501A97E50175E268431093BABA6FA` (chat customer, `from_me=0`). Quote ke pesan itu → terkirim `3EB0114CF9456B74C2FD05` tanpa warn `not stored` (quote menempel). Bunyi lama "history dari nol" salah → AC 8 issue #16 direvisi. Catatan: scan pertama 21:12Z salah nomor (HP customer `6285649186459`) → data itu dihapus lewat logout |
+| N1 24 jam | **berjalan** | mulai 2026-12-05 21:28Z (rescan nomor benar): restart count 6, RSS 272 MB setelah history sync. Cek ±2026-12-06 21:28Z; juga pastikan 0 baris > 90 hari (siklus retensi per jam) |
 
 ## Decisions log
 
@@ -385,3 +385,5 @@ Instance tenant `d0EpQi3K2IplkFAOwHXOzsbVYelyzg0u` (nomor `6289521850468`), HP c
 | 2026-12-06 | T15: dev-mis WIP 2026-10-10 di-stash (bukan dibuang) lalu :3001 diganti branch #16 | Pilihan user; jalur gateway/Inbox ikut teruji. Stash `devmis-wip-20261010 before #16 T15` di kedua repo |
 | 2026-12-06 | T15: AC "> 500 pesan" tidak diuji dengan banjir pesan sungguhan | Risiko nomor kena flag/blokir (user setuju); jalur DB sudah dibuktikan unit/T12 |
 | 2026-12-06 | T15: pesan keluar via miaw-api langsung tidak muncul di Inbox = perilaku lama, diabaikan | User; `selfSentIds` menekan webhook kiriman API sejak sebelum #15 |
+| 2026-12-06 | AC 8 issue #16 direvisi: logout menghapus history; setelah rescan hanya pesan yang di-sync ulang HP yang tersedia | QA T15: history sync WA mengisi ulang DB setelah rescan, "history dari nol" tidak benar. DB tetap dihapus saat logout (perilaku lama + cegah bocor ke nomor lain di ID yang sama); DB per nomor di luar scope (user setuju) |
+| 2026-12-06 | Data scan salah nomor (HP customer 21:12–21:27Z) dibersihkan dari Mongo dev-mis per `_id` dengan backup; counter usage −1; selisih lama `userInit` bulanan dibiarkan | Hanya 1 pesan live yang masuk backend (history sync tidak disimpan); koreksi terbatas pada jejak event itu (user setuju) |
