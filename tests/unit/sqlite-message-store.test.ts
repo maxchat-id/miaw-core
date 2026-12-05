@@ -408,7 +408,7 @@ describe("SqliteMessageStore", () => {
     });
 
     it("commits per batch and resumes where a stopped import left off", async () => {
-      writeStoreFile("messages.json", { [CHAT_A]: many(MIGRATION_BATCH + 2000) });
+      writeStoreFile("messages.json", { [CHAT_A]: many(MIGRATION_BATCH + 500) });
       writeStoreFile("messages.json.untrimmed", { [CHAT_B]: many(10, "b").map((m) => ({ ...m, from: CHAT_B })) });
       let store = open();
       const batches: number[] = [];
@@ -425,11 +425,11 @@ describe("SqliteMessageStore", () => {
       store = open();
       expect(store.stats().messages).toBe(MIGRATION_BATCH);
       const resumed: number[] = [];
-      expect(await store.migrate({ onProgress: ({ read }) => resumed.push(read) })).toBe(2010);
-      expect(resumed).toEqual([2000, 2010]);
-      expect(store.counts()).toEqual(new Map([[CHAT_A, MIGRATION_BATCH + 2000], [CHAT_B, 10]]));
+      expect(await store.migrate({ onProgress: ({ read }) => resumed.push(read) })).toBe(510);
+      expect(resumed).toEqual([500, 510]);
+      expect(store.counts()).toEqual(new Map([[CHAT_A, MIGRATION_BATCH + 500], [CHAT_B, 10]]));
       // Warmed with the newest messages afterwards, not the last imported.
-      expect(store.list(CHAT_A).at(-1)!.id).toBe(`m${MIGRATION_BATCH + 1999}`);
+      expect(store.list(CHAT_A).at(-1)!.id).toBe(`m${MIGRATION_BATCH + 499}`);
     });
 
     it("holds prune back until it is done", async () => {

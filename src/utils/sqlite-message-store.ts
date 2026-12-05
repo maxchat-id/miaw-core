@@ -59,7 +59,7 @@ const PRUNE_CHUNK = 5000;
  */
 export const MIGRATION_FILES = ["messages.json", "messages.json.untrimmed"] as const;
 /** Messages imported per transaction. */
-export const MIGRATION_BATCH = 5000;
+export const MIGRATION_BATCH = 1000;
 /** Instances of one process that import their files at the same time. */
 export const MAX_CONCURRENT_MIGRATIONS = 2;
 
