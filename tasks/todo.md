@@ -14,8 +14,9 @@
 - [x] T6 `SqliteMessageStore` + suite kontrak bersama (WAL+NORMAL D6, `chat_counts` trigger D7, index `(ts)`); tulis gagal → cache + antrean ter-pin + kode error (D3/D9/D11) — `fc99e89`
 - [x] T7 Wire `MiawClient` lewat interface + flag `MESSAGE_STORE`; paging `limit` 1..500/`before`/`nextCursor` + CLI `--limit` (D10); warm cache (O5); `getStoredMessage` salinan (O6) — `c18a1d1`
 - [x] T8 Retensi + incremental vacuum — `2469f8b`
-- [ ] T9 Migrasi union `messages.json`→`.untrimmed` per batch 5000 + progress, reader async resumable, maks 2 bersamaan (D2/D8/O1/O3a); file asli **tidak** di-rename
-- [ ] T10 Lifecycle: DB tetap buka saat disconnect (O2), close di dispose, hapus di logout/clearSession; miaw-api env + shutdown close + retensi create/PATCH/v2 + 4 schema respons (O7) + `getStoredMessage` di 3 route
+- [x] T9 Migrasi union `messages.json`→`.untrimmed` per batch 5000 + progress, reader async resumable, maks 2 bersamaan (D2/D8/O1/O3a); file asli **tidak** di-rename — `5056f94`
+- [x] T10 Lifecycle: DB tetap buka saat disconnect (O2), close di dispose, hapus di logout/clearSession; miaw-api env + shutdown close + retensi create/PATCH/v2 + 4 schema respons (O7) + `getStoredMessage` di 3 route — `0ecb47d` + miaw-api `1a008f2`
+- [ ] T10b Paging miaw-api `limit`/`before`/`nextCursor` (Remediasi 1, D10) — disetujui user, sebelum CP1
 - [ ] CP1 — full suite hijau core + api
 
 ## Phase 3 — Verifikasi + review

@@ -4,7 +4,7 @@
 
 Phase 0 (Gate) **selesai**. T3 (desain final) **selesai**. T4 **selesai**: pi-review 2 pass + eng review
 (D1–D12 approved, ledger [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md)). "Remediasi T4"
-menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`); berikutnya T9.
+menimpa T3 bila bertentangan. T5 **selesai** (`e9a81b4` refactor murni, `34d2cda` D4). T6 **selesai** (`fc99e89`). T7 **selesai** (`c18a1d1`). T8 **selesai** (`2469f8b`). T9 **selesai** (`5056f94`). T10 **selesai** (`0ecb47d`; miaw-api `1a008f2` di branch `feat/16-sqlite-message-store`); berikutnya paging miaw-api lalu CP1.
 
 ## Goal
 
@@ -291,3 +291,13 @@ hanya di DB — lihat Remediasi butir 7).
 | 2026-12-04 | T8: `prune(before)` async; memory store **memangkas sungguhan** (bukan no-op) tapi client hanya menjalankan retensi di mode sqlite | Satu kontrak untuk kedua impl; cache sqlite = MemoryMessageStore butuh prune; perilaku mode memory tidak berubah |
 | 2026-12-04 | T8: `put` **tidak** menolak ts < cutoff; Remediasi 8 dipenuhi dengan membuang cache + pending di awal prune (sinkron, sebelum chunk pertama) | Menolak di `put` membuat pesan live ber-ts aneh (0/clock skew) tidak ter-emit (`isNew`); `chat_counts` tak bisa difilter ts |
 | 2026-12-04 | T8: `setMessageRetentionDays(n)` langsung menjalankan prune (bukan menunggu siklus jam berikutnya), prune berantai satu per satu; nilai tak valid di constructor → 90, di setter → `RangeError` | Acceptance "setelah ubah retensi langsung konsisten"; setter publik harus menolak input buruk |
+| 2026-12-04 | T9: progress resume = posisi byte **setelah elemen** + chat (`MessageStoreFilePosition`); reader = parser push bersama untuk versi sync dan async (`readMessageStoreFileAsync`) | Titik batas elemen tidak punya state parser lain; satu parser, sync reader lama tetap lulus test |
+| 2026-12-04 | T9: migrasi impor lewat `dedup`+`write` langsung (bukan `put`), cache di-warm ulang setelah selesai; pesan disimpan di chat **kunci file** (`from` ditimpa bila beda); thumbnail dibuang via `compactForStore` | Hemat cache selama impor; memory mode menyajikan pesan di kunci file; sama dengan `loadMessagesFromFile` |
+| 2026-12-04 | T9: pesan tanpa id di-dedup saat migrasi bila (chat, ts, payload) sama persis | Union dua file + impor ulang akan menduplikasi pesan id kosong (Remediasi 4 hanya untuk put live) |
+| 2026-12-04 | T9: migrasi gagal (file korup, tulis gagal) → log warn, `connect` lanjut; connect berikutnya resume dari progress | Store tetap bisa dipakai; gagal buka DB saja yang fatal (Remediasi 6) |
+| 2026-12-05 | T10: `handlePollVote` **tanpa** cek `persistenceEpoch` (menyimpang dari Remediasi 9); test clearSession saat vote masuk tetap ada | Tidak ada `await` antara `get` dan `update`, dan store baru setelah clearSession kosong/tertutup → cek epoch = kode mati; test hijau tanpa perubahan |
+| 2026-12-05 | T10: `close()` di `performDispose` untuk **kedua** mode, langkah cleanup terakhir setelah persistence settle | Setelah tulis terakhir; migrasi berhenti setelah batch berjalan; memory close aman (suite hijau) |
+| 2026-12-05 | T10: `clearSession` menghapus isi folder sesi → `messages.json`/`.untrimmed` ikut terhapus, tidak ada impor ulang file lama | `AuthHandler.clearSession` (`src/handlers/AuthHandler.ts:43`) `rmSync` tiap entri |
+| 2026-12-05 | T10 miaw-api: env `MESSAGE_STORE` (`memory`\|`sqlite`) + `MESSAGE_RETENTION_DAYS` lewat `InstanceManagerOptions.messageStore`; retensi per instance di `clientOptions` (create), `InstanceManager.setMessageRetentionDays` (PATCH v1 + PATCH v2 runtime) → client + state + `instances.json`; `InstanceState.messageRetentionDays` = nilai efektif dari `client.getRuntimeOptions()` | Satu jalur persist untuk v1/v2; env tanpa prefix `MIAW_` sesuai keputusan 2026-12-04 |
+| 2026-12-05 | T10 miaw-api: shutdown tidak diubah — `InstanceManager.dispose` sudah `client.dispose()` semua client → DB tertutup lewat core | Hindari jalur close kedua |
+| 2026-12-05 | T10 miaw-api: paging route (`limit`/`before`/`nextCursor` di `basic-gets.ts`, `v2/chats.ts`, Remediasi 1) **belum** dikerjakan — tidak ada di daftar T10 | User 2026-12-05: dikerjakan sebelum CP1, sesi berikutnya |
