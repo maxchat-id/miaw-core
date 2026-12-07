@@ -1,7 +1,9 @@
 # HANDOFF — Issue #19: update gagal tidak diantre, state `connecting` tertinggal, migrasi file korup diulang
 
+> **Diarsipkan 2026-12-07** (trio aktif pindah ke #21: [HANDOFF.md](HANDOFF.md)). #19 belum tutup: T6–T7 menunggu #18 merge.
+
 Issue: https://github.com/maxchat-id/miaw-core/issues/19 · PR: https://github.com/maxchat-id/miaw-core/pull/20
-Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-16.md](HANDOFF-16.md)
+Plan: [plan-19.md](plan-19.md) · Todo: [todo-19.md](todo-19.md) · Sebelumnya: [HANDOFF-16.md](HANDOFF-16.md)
 Branch: `fix/19-store-connect-gaps` (dari `feat/16-sqlite-message-store` @ `6325d65`), sudah di-push.
 Delivery Desk: https://delivery.maxchat.dev/features/MC-642
 

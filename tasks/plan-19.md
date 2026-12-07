@@ -1,6 +1,6 @@
 # Plan — Issue #19: update gagal tidak diantre, state `connecting` tertinggal, migrasi file korup diulang
 
-Issue: https://github.com/maxchat-id/miaw-core/issues/19 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
+Issue: https://github.com/maxchat-id/miaw-core/issues/19 · Todo: [todo-19.md](todo-19.md) · Handoff: [HANDOFF-19.md](HANDOFF-19.md)
 Asal: HANDOFF-16 §4 (celah yang ditemukan saat review #16). Sebelumnya: [HANDOFF-16.md](HANDOFF-16.md).
 
 Status: plan disetujui user 2026-12-07 (setelah cross-check R1–R10). T1, T2, T3 **selesai**; CP1 hijau; T4 review + remediasi selesai; T5 selesai (PR #20, MC-642); QA dev-mis item 1–3 lulus (2026-12-07). Tunggu #18 merge (user: beberapa hari). Tier: Full (reconnect state machine + store/migrasi). Root cause: escape (jelas dari baca kode).

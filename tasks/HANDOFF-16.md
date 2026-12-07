@@ -5,7 +5,7 @@ Plan: [plan-16.md](plan-16.md) · Todo: [todo-16.md](todo-16.md) · Review: [pla
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 PR: core #18 (← #17 untuk #15), api #9 (← #8). Delivery Desk MC-640 step 5 passed (step 4 skipped).
 
-> **Diarsipkan 2026-12-07** (trio aktif pindah ke #19: [HANDOFF.md](HANDOFF.md)). #16 **belum** tutup: sisa §5
+> **Diarsipkan 2026-12-07** (trio aktif pindah ke #19: [HANDOFF-19.md](HANDOFF-19.md)). #16 **belum** tutup: sisa §5
 > (ack `STEPS_SKIPPED` + `blast_radius` MC-640, merge PR, T16 PROD) — non-coding, tetap dilacak di sini.
 
 ## 1. Yang baru dikerjakan (sesi 2026-12-07, ke-20) — cek akhir N1, T15 ditutup
