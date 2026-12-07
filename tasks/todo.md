@@ -6,7 +6,7 @@
 ## Phase 1 — Implement (tdd, satu commit per item)
 - [x] T1 Item 2: failing test (a)–(e) plan.md → `scheduleReconnect(): boolean`, state di `catch` + `handleDisconnect` cap, timer null, watchdog lewati `reconnecting` bertimer — `tests/unit/connect-failure-state.test.ts` (5 merah → hijau), suite 32/614
 - [x] T2 Item 1: failing test update gagal lalu pulih (poll, mention, rollback, batas) → antrean `pendingUpdates` — 9 test baru di `sqlite-message-store.test.ts` (7 merah → hijau, 2 guard), suite 32/623, commit `cac0b62`
-- [ ] T3 Item 3: failing test file migrasi korup (tanda gagal per signature, tidak diulang, file diganti tetap migrasi, I/O tetap diulang) → meta `migration_failed`
+- [x] T3 Item 3: failing test file migrasi korup (tanda gagal per signature, tidak diulang, file diganti tetap migrasi, I/O tetap diulang) → meta `migration_failed` — 7 test store + 1 test client, suite 32/629
 - [ ] CP1 Full suite core hijau + build + lint; miaw-api `vitest test/unit/routes` hijau
 
 ## Phase 2 — Review + ship

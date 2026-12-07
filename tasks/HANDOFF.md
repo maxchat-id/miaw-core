@@ -6,6 +6,20 @@ Branch: `fix/19-store-connect-gaps` (dari `feat/16-sqlite-message-store` @ `6325
 
 ## 1. Yang baru dikerjakan
 
+Sesi 2026-12-07 ke-3 — T3 (item 3) selesai:
+- `src/utils/sqlite-message-store.ts`: `CorruptStoreFileError` (export, tidak publik di `index.ts`), opsi
+  `MigrationOptions.onCorruptFile`. SyntaxError dari reader / cek bentuk → batch terkumpul di-commit, nama file
+  masuk `progress.corrupt`, lanjut file berikutnya; akhir: `migrated_json` + meta `migration_failed`
+  `{signature, files}` (dihapus bila run bersih). Error yang dilempar `onMessage` (prepare/onProgress/commit) dan
+  I/O tetap dilempar → diulang. Tanda "jangan baca lagi" = `migrated_json` dengan signature gabungan; file diganti
+  → signature beda → migrasi ulang (dedup).
+- `MiawClient.migrateMessagesFile`: `onCorruptFile` → `logger.error` sekali.
+- Test: `describe("migrate")` (test "rejects ... retries it later" diganti "marks ... imports it once it changes",
+  +6 test: terpotong <1 batch / >1 batch, `.untrimmed` tetap diimpor, file diganti tanpa duplikat, SyntaxError
+  prepare + meta progress rusak diulang, EACCES diulang); `message-store-client.test.ts` "connects when
+  messages.json is corrupt, and reports it once" (merah runtime sebelum fix). Test store merah di tingkat kompilasi
+  (API baru). Build + lint bersih, suite unit 32/629.
+
 Sesi 2026-12-07 ke-2 — T2 (item 1) selesai, commit `cac0b62`:
 - Test-first: 9 test baru `describe("when an update cannot be written")` di `tests/unit/sqlite-message-store.test.ts`
   (7 merah sebelum fix, dicek dengan stash; 2 guard hijau: update placeholder/ts tidak diantre, prune).
@@ -34,6 +48,8 @@ Sesi 2026-12-07 ke-1:
 - `tasks/{HANDOFF,plan,todo}.md` baru untuk #19.
 - T1: `src/client/MiawClient.ts`, `tests/unit/connect-failure-state.test.ts` (baru).
 - T2: `src/utils/sqlite-message-store.ts`, `tests/unit/sqlite-message-store.test.ts`.
+- T3: `src/utils/sqlite-message-store.ts`, `src/client/MiawClient.ts`, `tests/unit/sqlite-message-store.test.ts`,
+  `tests/unit/message-store-client.test.ts`.
 
 ## 3. Keputusan
 
@@ -48,15 +64,11 @@ Sesi 2026-12-07 ke-1:
 - Update **non-antre** (ubah ts/placeholder) yang ikut transaksi yang di-rollback tetap masuk `pending` sebagai
   insert (perilaku lama; placeholder→nyata jadi `upgraded` saat flush, sisanya `duplicate`). Tidak diubah.
 
-## 5. Next task: T3 (item 3 — migrasi file korup ditandai gagal)
+## 5. Next task: CP1 lalu T4
 
-Desain final di plan.md "Item 3" (R8–R10). Baca `src/utils/sqlite-message-store.ts`: `migrate`/`runMigration`
-(cari `runMigration`), `importBatch`; `src/utils/message-store.ts`: `readMessageStoreFileAsync` (SyntaxError reader
-`:600,629` sebelum #19), `isStoreFile`; `MiawClient.ts` `migrateMessagesFile` (`:394-413`). Test: `describe("migrate")`
-di `tests/unit/sqlite-message-store.test.ts` (helper `writeStoreFile`, `many`; test "rejects a file that is JSON but
-not an object of chats, and retries it later" **akan berubah perilaku** → sesuaikan sesuai plan).
-
-Acceptance T3: test plan "Item 3" merah sebelum fix, hijau setelahnya; suite unit core tetap hijau; build + lint bersih.
+CP1: suite core sudah hijau (32/629) → tinggal miaw-api `npx vitest run test/unit/routes` (bergantung
+`file:../miaw-core`; `npm run build` core dulu). T4: review diff `6325d65..HEAD` (pi-review / code-review) →
+remediasi. T5: PR + Delivery Desk (tanya user dulu).
 
 ## 6. Perintah test
 
