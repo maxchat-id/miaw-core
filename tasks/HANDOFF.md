@@ -6,7 +6,7 @@ Branch: `fix/21-reconnect-attempts-zero` dari `origin/fix/bound-message-store`: 
 
 ## 1. Status
 
-Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. PR core #23 + API #10 dibuka (stack di atas core#17 / api#8). QA dev-mis PASS (komentar #21 7481137762).
+Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. PR core #23 + API #10 dibuka (stack di atas core#17 / api#8). QA dev-mis PASS (komentar #21 7481137762) + QA lanjutan dengan pairing nyata PASS (7481484003).
 
 ## 2. Temuan
 
@@ -38,4 +38,6 @@ Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibua
   `fix/19-store-connect-gaps`.
 - QA dev-mis memakai salinan worktree di port :3011 karena dev-mis :3001 menjalankan stack sqlite #16/#19;
   checkout base PROD di sana akan menurunkan store.
+- Temuan QA di luar #21: pairing code diminta ~35 ms setelah socket dibuat, sebelum WebSocket terbuka → gagal,
+  `creds.me` terlanjur diisi → login 401 `loggedOut`. Belum ada issue.
 - Akses PROD read-only: `ssh prod-jump` lalu `ssh miaw` (git di prod-jump lama, tanpa `git -C`).
