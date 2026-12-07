@@ -3,7 +3,7 @@
 Issue: https://github.com/maxchat-id/miaw-core/issues/24 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
 Asal: temuan QA #21. Sebelumnya: [HANDOFF-21.md](https://github.com/maxchat-id/miaw-core/blob/fix/21-reconnect-attempts-zero/tasks/HANDOFF-21.md) (branch `fix/21-reconnect-attempts-zero`).
 
-Status: **draft, belum disetujui user** (2026-12-07). Tier: Light (satu alur auth + test). Root cause: jelas dari
+Status: **disetujui user** (A1–A4, 2026-12-07); T1–T3 selesai. Tier: Light (satu alur auth + test). Root cause: jelas dari
 baca kode + repro (escape `diagnosing-bugs`).
 
 ## Root cause
@@ -59,7 +59,8 @@ Repro (issue #24): 3/3 percobaan tanpa proxy di dev-mis. Permintaan gagal di +50
   (c) `qr` kedua dan ketiga tidak memanggil lagi;
   (d) `connect()` baru (percobaan berikut) boleh meminta lagi;
   (e) tanpa `usePairingCode`, `qr` tetap memancarkan `qr` (alur QR tidak berubah);
-  (f) state `qr_required` setelah `qr` pada mode pairing code.
+  (f) state `qr_required` setelah `qr` pada mode pairing code;
+  (g) `qr` dari socket lama tidak meminta kode di socket baru.
   Sesuaikan 4 test lama di `pairing-code.test.ts` yang memanggil `maybeRequestPairingCode()` langsung.
   → verify: merah sebelum fix.
 - T2 Fix sesuai §Fix → verify: T1 hijau, `npm test -- tests/unit` + build + lint hijau.
@@ -71,4 +72,9 @@ Repro (issue #24): 3/3 percobaan tanpa proxy di dev-mis. Permintaan gagal di +50
 
 ## Decisions log
 
-- (kosong)
+- 2026-12-07 User setujui A1–A4 tanpa perubahan.
+- 2026-12-07 Penanda `pairingCodeRequested` diletakkan di dalam `maybeRequestPairingCode()` (bukan di handler
+  `qr`), jadi 4 test guard lama tidak perlu diubah. Reset di `connect()` setelah `connectionAttemptGeneration`.
+- 2026-12-07 Tambah test (g) + guard `socket === this.socket` hanya di cabang pairing code: `connect()` saat
+  `qr_required` tidak menutup socket lama, dan `qr` socket lama akan meminta kode di socket baru yang belum terbuka.
+- 2026-12-07 Log: `logger.error({ err }, msg)`. File ini belum punya pola objek-pertama, ini yang pertama.
