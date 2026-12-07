@@ -6,6 +6,18 @@ Branch: `fix/19-store-connect-gaps` (dari `feat/16-sqlite-message-store` @ `6325
 
 ## 1. Yang baru dikerjakan
 
+Sesi 2026-12-07 ke-5 — T5 selesai:
+- PR https://github.com/maxchat-id/miaw-core/pull/20 (base `feat/16-sqlite-message-store`). User: #18 merge dalam
+  beberapa hari → tetap satu PR, item 2 tidak dipisah.
+- QA lokal item 2 lulus (dist + MiawClient asli, sessionPath scratchpad). Pemicu pra-socket: folder sesi berupa
+  **file** (`useMultiFileAuthState` melempar). `creds.json` korup **tidak** memicu (Baileys → creds baru → QR).
+  Cap 2 → `disconnected`; `autoReconnect:false` → `connect()` manual jalan; penyebab dihapus saat retry menunggu →
+  socket + `qr_required`. Hasil di komentar PR #20.
+- Issue R3: https://github.com/maxchat-id/miaw-core/issues/21.
+- Delivery Desk MC-642 (module `Omnichannel/Miaw Core`, PIC Mishbah, mandays 1): step 1–2 passed, step 3 Build
+  in_progress (pr_url, branch). Link MC-642 ditambahkan ke issue #19 dan PR #20. Warning soft `MODULE_HELD`
+  (Athiq memegang modul via MC-565).
+
 Sesi 2026-12-07 ke-4 — CP1 + T4 selesai:
 - CP1: miaw-api `vitest run test/unit/routes` 20/212 hijau (dist core terbaru terpakai).
 - T4 unified review `pi-review` (openai-codex, outside voice) atas diff `6325d65..HEAD`. 3 temuan, semua dicek benar:
@@ -74,14 +86,11 @@ Sesi 2026-12-07 ke-1:
 - Update **non-antre** (ubah ts/placeholder) yang ikut transaksi yang di-rollback tetap masuk `pending` sebagai
   insert (perilaku lama; placeholder→nyata jadi `upgraded` saat flush, sisanya `duplicate`). Tidak diubah.
 
-## 5. Next task: sisa T5
+## 5. Next task: tunggu #18 merge (T6/T7)
 
-- PR https://github.com/maxchat-id/miaw-core/pull/20 dibuka (user setuju "PR dulu"). Stack: #17
-  (`fix/bound-message-store` → `feat/miaw-maxchat-integration`) ← #18 ← #20. Repo tanpa CI check.
-- `Closes #19` tidak menutup otomatis (base bukan default) → tutup manual setelah sampai `main`.
-- Setelah #18 merge: retarget #20 bila GitHub tidak memindahkan base otomatis.
-- Delivery Desk: belum — tunggu keputusan user.
-- Commit docs setelah `00f9e06` belum di-push (hanya tasks/).
+- Setelah #18 merge: retarget #20 ke base baru bila GitHub tidak memindahkan otomatis; cek diff tetap 3 item.
+- Merge #20 → Delivery Desk MC-642 step 4 (Merge); step 5 hanya bila ada smoke di staging/dev-mis.
+- Tutup #19 manual setelah perubahan sampai `main`.
 
 ## 6. Perintah test
 

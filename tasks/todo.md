@@ -11,4 +11,8 @@
 
 ## Phase 2 — Review + ship
 - [x] T4 Review (pi-review, unified) → 3 temuan (P1, P2×2) semua valid → diperbaiki di `a43bc87`, suite 32/632
-- [~] T5 PR #20 dibuka 2026-12-07 (base `feat/16-sqlite-message-store`, stack #17 ← #18 ← #20; tidak ada CI) · Delivery Desk belum (tunggu user)
+- [x] T5 PR #20 dibuka 2026-12-07 (base `feat/16-sqlite-message-store`, stack #17 ← #18 ← #20; tidak ada CI) · QA lokal item 2 lulus (komentar PR #20) · issue R3 → #21 · Delivery Desk MC-642 (step 3 Build in_progress, link di issue #19 + PR #20)
+
+## Phase 3 — Setelah #18 merge
+- [ ] T6 Retarget #20 bila perlu; merge; Delivery Desk step 4 (Merge) + step 5 bila ada smoke staging
+- [ ] T7 Tutup #19 manual setelah sampai `main` (`Closes` tidak jalan di base non-default)
