@@ -602,9 +602,11 @@ export class MiawClient extends EventEmitter {
       }
       this.emit("error", error as Error);
 
-      if (this.options.autoReconnect) {
-        this.scheduleReconnect();
-      }
+      // Leave `connecting`: the scheduled retry must get past connect()'s
+      // "already connecting" guard, and nothing may claim a retry that is not
+      // scheduled.
+      const scheduled = this.options.autoReconnect && this.scheduleReconnect();
+      this.updateConnectionState(scheduled ? "reconnecting" : "disconnected");
     }
   }
 
@@ -767,8 +769,9 @@ export class MiawClient extends EventEmitter {
       if (connection === "close") {
         const shouldReconnect = this.handleDisconnect(lastDisconnect);
 
-        if (shouldReconnect && this.options.autoReconnect) {
-          this.scheduleReconnect();
+        // At the attempt cap nothing is scheduled: not `reconnecting` then.
+        if (shouldReconnect && this.options.autoReconnect && !this.scheduleReconnect()) {
+          this.updateConnectionState("disconnected");
         }
       } else if (connection === "open") {
         this.reconnectAttempts = 0;
@@ -2146,11 +2149,12 @@ export class MiawClient extends EventEmitter {
 
   /**
    * Schedule reconnection attempt
+   * @returns whether a reconnect is now scheduled
    */
-  private scheduleReconnect(): void {
+  private scheduleReconnect(): boolean {
     // A disposed client must never emit or reschedule — an in-flight attempt can
     // reach here after teardown; bail silently instead of crashing the process.
-    if (this.disposed) return;
+    if (this.disposed) return false;
 
     // Sessions that have never registered (fresh QR/pairing logins) are capped at
     // a small number of attempts: if WhatsApp rejects the registration handshake
@@ -2177,7 +2181,7 @@ export class MiawClient extends EventEmitter {
         : `Could not register with WhatsApp after ${this.reconnectAttempts} attempts (no QR issued)`;
       this.logger.error(message);
       this.emit("error", new Error(message));
-      return;
+      return false;
     }
 
     if (this.reconnectTimer) {
@@ -2197,11 +2201,13 @@ export class MiawClient extends EventEmitter {
     this.emit("reconnecting", this.reconnectAttempts);
 
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       this.logger.info(
         `Reconnecting... Attempt ${this.reconnectAttempts} (delay ${delay}ms)`
       );
       this.connect();  // This will set state to "connecting"
     }, delay);
+    return true;
   }
 
   /**
@@ -2236,6 +2242,10 @@ export class MiawClient extends EventEmitter {
     this.connectionWatchdogTimer = setTimeout(() => {
       const currentState = this.connectionState;
       const elapsed = Date.now() - this.connectionStateTimestamp;
+
+      // A backoff can outlast the watchdog; `reconnecting` is not stuck while
+      // its timer is pending.
+      if (currentState === "reconnecting" && this.reconnectTimer) return;
 
       // If stuck in connecting/reconnecting for too long, reset to disconnected
       if (

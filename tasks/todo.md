@@ -4,7 +4,7 @@
 - [x] T0 A1 dikonfirmasi: satu branch `fix/19-store-connect-gaps` dari `feat/16-sqlite-message-store` (2026-12-07)
 
 ## Phase 1 — Implement (tdd, satu commit per item)
-- [ ] T1 Item 2: failing test `connect()` gagal auth (autoReconnect true/false, maxReconnectAttempts) → fix state di `catch`; cek watchdog vs backoff
+- [x] T1 Item 2: failing test (a)–(e) plan.md → `scheduleReconnect(): boolean`, state di `catch` + `handleDisconnect` cap, timer null, watchdog lewati `reconnecting` bertimer — `tests/unit/connect-failure-state.test.ts` (5 merah → hijau), suite 32/614
 - [ ] T2 Item 1: failing test update gagal lalu pulih (poll, mention, rollback, batas) → antrean `pendingUpdates`
 - [ ] T3 Item 3: failing test file migrasi korup (tanda gagal per signature, tidak diulang, file diganti tetap migrasi, I/O tetap diulang) → meta `migration_failed`
 - [ ] CP1 Full suite core hijau + build + lint; miaw-api `vitest test/unit/routes` hijau
