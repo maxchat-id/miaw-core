@@ -5,14 +5,33 @@ Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md]
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
 PR: core #18 (← #17 untuk #15), api #9 (← #8). Delivery Desk MC-640 step 3.
 
-## 1. Yang baru dikerjakan (sesi 2026-12-06, ke-18) — T15 **berjalan, tinggal N1**
+## 1. Yang baru dikerjakan (sesi 2026-12-07, ke-20) — cek akhir N1, T15 ditutup
+
+- Cek akhir N1 2026-12-07 05:47Z (±32 jam setelah mulai): pm2 restart count **6** (tetap), online, RSS **244 MB**,
+  0 match `Reached heap|MESSAGE_STORE_`. Dalam jendela 24 jam **0** putus. Setelahnya 2× `connectionClosed`
+  (2026-12-06 21:40Z dan 23:34Z), attempt 1, `connected` lagi dalam 5 s. DB 1460 baris, `integrity_check` ok,
+  0 baris lewat cutoff 90 hari + 1 jam (1 baris lewat 123 s = wajar, prune per jam). Log pm2 pakai jam WIB (+7).
+- plan.md: N1 lulus, judul "Hasil T15" tanpa "sementara", status T15 selesai. todo.md: T15 dicentang.
+- User konfirmasi: aman di HP (tidak ada putus berulang). Baris N1 plan.md diperbarui.
+- `~/miaw/qa16*` di dev-mis dihapus (5 file, termasuk backup cleanup Mongo). dev-mis **tetap** di branch #16
+  (`MESSAGE_STORE=sqlite`); stash WIP `devmis-wip-20261010` dibiarkan di kedua repo.
+
+### Sesi ke-19 — cek sementara N1
+
+- 2026-12-05 21:56Z (28 menit setelah N1 mulai): restart count 6, status online, RSS 272 MB, 0 match
+  `Reached heap|MESSAGE_STORE_` di kedua log pm2. DB `d0EpQi3K…`: 1416 baris (dari 1755 setelah sync, artinya 339 sudah
+  dipangkas retensi), **0 baris > 90 hari**, `integrity_check` ok, `messageRetentionDays` 90. Kekhawatiran "history sync
+  bawa pesan > 90 hari" sudah terjawab: tidak ada. Hasil dicatat di baris N1 plan.md.
+- Catatan: kolom `ts` dalam **detik**. Cutoff query harus `Math.floor(Date.now()/1000) - 90*86400`.
+
+### Sesi ke-18 — T15 berjalan, tinggal N1
 
 - Scan pertama (21:12Z) **salah nomor**: HP customer `6285649186459` ter-pairing ke `d0EpQi3K…` → chat pribadi HP itu
   ikut masuk Inbox WA Basic tenant via webhook (termasuk link issue #16 di channel wabasic). Sudah di-logout via API
   (folder sesi 0 file). Yang masuk Mongo hanya 1 pesan live (notif bot grup "Maxchat GitHub" `120363155360912279`
   dari edit issue #16; history sync tidak disimpan backend). Sudah dibersihkan (user setuju): chat/contact/message/
   2 inittempreports/maus tenant + `client.messageids`/`inbound_dedup`, koreksi counter `usagereports`, `monthlyusagereports`,
-  `reports` (−1 tiap counter, bot di-`$pull`). Backup: `~/miaw/qa16-cleanup-backup.json` (EJSON), script `~/miaw/qa16-cleanup.js`.
+  `reports` (−1 tiap counter, bot di-`$pull`). Backup: `~/miaw/qa16-cleanup-backup.json` (EJSON), script `~/miaw/qa16-cleanup.js` (keduanya dihapus sesi ke-20).
 - Rescan nomor benar `6289521850468:20` 21:27:58Z. History sync isi ulang DB (1755 baris), termasuk `AC7501…` di chat customer.
   Quote ke pesan itu terkirim `3EB0114CF9456B74C2FD05` tanpa warn `not stored`.
 - N8 → **lulus, AC 8 direvisi** (user setuju): logout tetap menghapus DB; setelah rescan hanya pesan yang di-sync ulang HP
@@ -29,8 +48,9 @@ PR: core #18 (← #17 untuk #15), api #9 (← #8). Delivery Desk MC-640 step 3.
 
 ## 2. File berubah
 
-- `tasks/plan.md`: baris status, "Hasil T15" (N8 lulus dengan bukti nomor benar, N1 berjalan), Decisions log (+2 baris sesi ke-18).
-- `tasks/todo.md`: T15 tetap berjalan (belum dicentang), sisa N1.
+- (ke-20) `tasks/plan.md`: N1 lulus, status T15 selesai. `tasks/todo.md`: T15 [x]. `tasks/HANDOFF.md`.
+- (ke-19) `tasks/plan.md`: baris N1 di "Hasil T15" (+cek sementara). `tasks/HANDOFF.md`.
+- (ke-18) `tasks/plan.md`: baris status, "Hasil T15" (N8 lulus dengan bukti nomor benar, N1 berjalan), Decisions log (+2 baris sesi ke-18).
 - Issue #16 body: AC non-teknis 8 direvisi (sesi ke-18).
 - Mongo dev-mis (DB `tenant_d0EpQi3K…` + `client`): 8 dokumen dihapus, 3 counter dikoreksi (lihat §1).
 - `tasks/HANDOFF.md`: file ini.
@@ -40,10 +60,7 @@ Perubahan di dev-mis (di luar repo lokal):
 - `miaw-core` dan `miaw-api`: WIP 2026-10-10 di-stash (`git stash list` → `devmis-wip-20261010 before #16 T15 (...)`).
   Branch sebelumnya: core `fix/business-message-normalization-devmis` `f3e1704`, api `main` `17472ef`.
 - `miaw-api/.env.bak.20261206-t15`: `.env` sebelum T15.
-- `~/miaw/qa16.sh`: helper curl (`qa16.sh METHOD PATH [JSON]`, key dibaca dari `.env`).
-- `~/miaw/qa16-paging.mjs`: script verifikasi paging v1/v2 terhadap DB.
-- `~/miaw/qa16-messages-backup.db`: backup DB sebelum uji retensi. Sudah tidak perlu (data kembali lewat impor ulang),
-  hapus saat menutup T15 bersama 2 file `qa16*` di atas.
+- `~/miaw/qa16*` (helper curl, script paging, backup DB, backup + script cleanup Mongo): **dihapus** sesi ke-20.
 
 ## 3. Keputusan (sudah masuk Decisions log plan.md)
 
@@ -62,8 +79,7 @@ Perubahan di dev-mis (di luar repo lokal):
 ## 4. Setengah jalan / masalah diketahui
 
 - Instance tenant `d0EpQi3K2IplkFAOwHXOzsbVYelyzg0u` sudah `connected` lagi (nomor `6289521850468`, HP customer QA `6285649186459`).
-- History sync bisa membawa pesan > 90 hari yang masuk setelah prune saat connect; harus hilang di siklus retensi
-  per jam berikutnya — cek saat N1. Kalau masih ada setelah > 1 jam = bug retensi.
+- (selesai ke-20) Pesan > 90 hari: 0 baris lewat cutoff + 1 jam pada cek akhir.
 - `hi-probe-nofull` dibuat ulang lewat POST dan berstatus `disconnected`. Itu perilaku lama: POST tidak auto-connect.
 - CLI `get messages --limit` tidak diuji di dev-mis, karena akan membuka koneksi WA kedua ke sesi yang sama.
 - pm2 restart count `miaw-api` = 6, semuanya restart yang disengaja. Kenaikan di atas 6 berarti crash.
@@ -77,17 +93,11 @@ Perubahan di dev-mis (di luar repo lokal):
   - PR #14 masih open; setelah #17/#8 merge, ganti base #18 → `feat/miaw-maxchat-integration` dan #9 → `main`
     (`gh pr edit N --base ...`, miaw-api pakai `-R maxchat-id/miaw-api`).
 
-## 5. Next task: selesaikan T15 (N1), lalu T16
+## 5. Next task: penutupan T15 (perlu persetujuan user), lalu T16
 
-1. N1: setelah ±2026-12-06 21:28Z, cek pm2 restart count (harus tetap 6), RSS (`pm2 jlist`), error log
-   (`grep -E "Reached heap|MESSAGE_STORE_" ~/.pm2/logs/miaw-api-*.log`), dan `select count(*) from messages where ts < now-90d`
-   = 0 di DB `d0EpQi3K…`. Minta user konfirmasi tidak ada putus berulang. Isi baris N1 di plan.md.
-2. Tutup T15: centang todo, hapus `~/miaw/qa16*` di dev-mis (termasuk backup + script cleanup Mongo), ringkas hasil AC sebagai komentar di issue #16 dan PR #18
-   (tanya user dulu), lalu Delivery Desk MC-640 (Smoke). Step 4 Merge butuh `booking_ref`, dan dev-mis bukan staging-clean,
-   jadi tanya user apakah ini dicatat. Tanyakan juga apakah WIP dev-mis di-restore (`git stash pop`) setelah QA atau
-   dev-mis dibiarkan di branch #16.
+1. Ringkas hasil AC sebagai komentar di issue #16 dan PR #18 (tanya user dulu), lalu Delivery Desk MC-640 (Smoke).
+   Step 4 Merge butuh `booking_ref`, dan dev-mis bukan staging-clean, jadi tanya user apakah ini dicatat.
 
-Acceptance T15: semua AC #16 tercatat lulus/gagal dengan bukti di plan.md "Hasil T15", todo T15 dicentang.
 Lalu T16 (PROD via `maxchat-prod-deploy`, flag off → on, dengan persetujuan lead; verifikasi Node PROD ≥ 22.13).
 
 Rollback dev-mis bila perlu: di kedua repo `git checkout <branch lama>` lalu `git stash pop` (stash `devmis-wip-20261010 ...`),
@@ -99,8 +109,7 @@ Atau cukup ubah `MESSAGE_STORE=memory` lalu restart.
 dev-mis (QA, jangan jalankan suite integrasi di sana; pakai `/usr/bin/ssh -T dev-mis` dari shell background):
 
 ```bash
-cd ~/miaw && ./qa16.sh GET /instances                 # status + messageRetentionDays
-node --no-warnings qa16-paging.mjs                    # paging v1/v2 vs DB
+cd ~/miaw && curl -s -H "x-api-key: $(grep ^API_KEY= miaw-api/.env | cut -d= -f2)" localhost:3001/instances  # status + retensi
 node --no-warnings -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('miaw-api/sessions/<id>/messages.db',{readOnly:true});console.log(db.prepare('select count(*) n from messages').get(),db.prepare('pragma integrity_check').get())"
 ```
 

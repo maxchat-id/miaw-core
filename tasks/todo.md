@@ -26,5 +26,5 @@
 
 ## Phase 4 — Ship
 - [x] T14 PR core + api (link #16, #15, #8) — bertumpuk: core #17 (#15) ← #18 (#16), api #8 ← #9; MC-640 step 3
-- [ ] T15 dev-mis `MESSAGE_STORE=sqlite` + QA AC — **berjalan**: deploy + 17/19 AC tercatat (plan.md "Hasil T15"); N8 lulus (AC 8 direvisi); sisa N1 (24 jam, mulai 2026-12-05 21:28Z)
+- [x] T15 dev-mis `MESSAGE_STORE=sqlite` + QA AC — semua AC tercatat (plan.md "Hasil T15"); N8 lulus (AC 8 direvisi); N1 24 jam lulus 2026-12-07 (restart 6, RSS 244 MB, 0 error)
 - [ ] T16 PROD via `maxchat-prod-deploy`, flag off → on dengan persetujuan lead
