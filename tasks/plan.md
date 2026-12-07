@@ -3,7 +3,7 @@
 Issue: https://github.com/maxchat-id/miaw-core/issues/19 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
 Asal: HANDOFF-16 §4 (celah yang ditemukan saat review #16). Sebelumnya: [HANDOFF-16.md](HANDOFF-16.md).
 
-Status: plan disetujui user 2026-12-07 (setelah cross-check R1–R10). T1, T2, T3 **selesai**; CP1 hijau; T4 review + remediasi selesai; T5 selesai (PR #20, MC-642). Tunggu #18 merge (user: beberapa hari). Tier: Full (reconnect state machine + store/migrasi). Root cause: escape (jelas dari baca kode).
+Status: plan disetujui user 2026-12-07 (setelah cross-check R1–R10). T1, T2, T3 **selesai**; CP1 hijau; T4 review + remediasi selesai; T5 selesai (PR #20, MC-642); QA dev-mis item 1–3 lulus (2026-12-07). Tunggu #18 merge (user: beberapa hari). Tier: Full (reconnect state machine + store/migrasi). Root cause: escape (jelas dari baca kode).
 
 ## Asumsi (A1 dikonfirmasi user 2026-12-07)
 
@@ -143,3 +143,9 @@ QA dev-mis opsional untuk item 2 (simulasi: rusak `creds.json` di salinan sesi l
 | 2026-12-07 | Tiga celah digabung dalam satu issue (#19) | User |
 | 2026-12-07 | Plan revisi R1–R10 disetujui; R3 (`maxReconnectAttempts: 0`) di luar scope | User |
 | 2026-12-07 | A1: satu branch `fix/19-store-connect-gaps` dari `feat/16-sqlite-message-store`, PR bertumpuk di atas #18 | User |
+| 2026-12-07 | Tetap satu PR (#20) di atas #18; item 2 tidak dipisah ke `main` | User: #18 merge dalam beberapa hari |
+| 2026-12-07 | Remediasi review pi (P1, P2×2) di `a43bc87`; tidak ada review ulang | WORKFLOW: tidak ada perubahan desain besar |
+| 2026-12-07 | QA item 2 dev-mis lewat script langsung mode memory | Dengan sqlite, folder sesi rusak tertangkap store dulu (desain) |
+| 2026-12-07 | QA item 1 dev-mis lewat store langsung (DB terkunci + disk penuh simulasi) | Lewat API butuh poll/mention di nomor ter-pairing |
+| 2026-12-07 | Logging MiawClient jadi issue terpisah #22 (core + api), R3 jadi #21 | Di luar scope #19 |
+| 2026-12-07 | MC-642 blast radius high | User |
