@@ -6,7 +6,7 @@ Branch: `fix/21-reconnect-attempts-zero` dari `origin/fix/bound-message-store`: 
 
 ## 1. Status
 
-Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai, belum di-commit. Berikutnya T5 review.
+Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. Berikutnya PR.
 
 ## 2. Temuan
 
@@ -27,8 +27,8 @@ Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibua
 
 ## 4. Berikutnya
 
-1. Commit core + API.
-2. T5 pi-review, lalu PR core + API (base `fix/bound-message-store`), QA dev-mis.
+1. Ulang `pi-review` bila limit Codex pulih (opsional).
+2. PR core + API (base `fix/bound-message-store`), QA dev-mis.
 
 `0` juga melewatkan restart pasca-pairing (515), sama seperti `autoReconnect: false`; dicatat di CHANGELOG/MIGRATION.
 

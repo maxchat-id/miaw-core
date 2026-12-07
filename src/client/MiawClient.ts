@@ -505,7 +505,7 @@ export class MiawClient extends EventEmitter {
       this.logger.error("Failed to connect:", error);
       this.emit("error", error as Error);
 
-      if (this.options.autoReconnect) {
+      if (this.willReconnectAfter(undefined)) {
         this.scheduleReconnect();
       }
     }

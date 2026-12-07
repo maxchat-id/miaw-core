@@ -11,7 +11,7 @@
 - [x] T2 Core fix: `messageLimit()` untuk attempts, `positiveMs()` untuk opsi waktu, `willReconnectAfter()` tolak `0` dan jadi gerbang `scheduleReconnect` di close; unit 29/546, build + lint hijau
 - [x] T3 API: 3 test merah → schema create `reconnectDelay` 100–600000; unit 36/425, build + lint hijau
 - [x] T4 Docs: core CHANGELOG + MIGRATION + USAGE; API CHANGELOG (prettier docs sudah kotor di base)
-- [ ] Commit core + API (belum di-commit)
+- [x] Commit core `d8a8976` + API `238c5be`
 
 ## Phase 2 — Review + ship
-- [ ] T5 pi-review → PR core + PR API (base `fix/bound-message-store`) → QA dev-mis
+- [ ] T5 review: pi-review gagal (limit Codex) → tanpa outside coverage; in-host reviewer 3 temuan (P2×2, P3) valid → diperbaiki · lalu → PR core + PR API (base `fix/bound-message-store`) → QA dev-mis

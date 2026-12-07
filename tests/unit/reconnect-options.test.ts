@@ -94,8 +94,8 @@ describe("disconnect with maxReconnectAttempts: 0", () => {
     jest.useRealTimers();
   });
 
-  function closeWith(client: any, statusCode: number): void {
-    client.authState = { creds: { registered: true } };
+  function closeWith(client: any, statusCode: number, registered = true): void {
+    client.authState = { creds: { registered } };
     client.socket = { ev: new EventEmitter() };
     client.registerSocketEvents(jest.fn());
     client.socket.ev.emit("connection.update", {
@@ -117,6 +117,19 @@ describe("disconnect with maxReconnectAttempts: 0", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
+  it("skips the post-pairing restart too, as autoReconnect: false does", () => {
+    const client = makeClient({ maxReconnectAttempts: 0 });
+    const errorSpy = jest.fn();
+    client.on("error", errorSpy);
+
+    // A fresh pairing: not registered yet, and WhatsApp asks for a restart.
+    closeWith(client, 515, false);
+
+    expect(client.reconnectTimer).toBeNull();
+    expect(client.getConnectionState()).toBe("disconnected");
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it("still reconnects when the option is left out", () => {
     const client = makeClient();
 
@@ -124,5 +137,27 @@ describe("disconnect with maxReconnectAttempts: 0", () => {
 
     expect(client.reconnectTimer).not.toBeNull();
     expect(client.getConnectionState()).toBe("reconnecting");
+  });
+});
+
+describe("connect() failure with maxReconnectAttempts: 0", () => {
+  it("emits only the real error and schedules no reconnect", async () => {
+    const client: any = new MiawClient({
+      instanceId: "test-reconnect-options",
+      sessionPath: "./sessions-test",
+      maxReconnectAttempts: 0,
+    });
+    const failure = new Error("boom");
+    client.quiesceMessagePersistence = jest.fn(async () => {
+      throw failure;
+    });
+    const errorSpy = jest.fn();
+    client.on("error", errorSpy);
+
+    await client.connect();
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith(failure);
+    expect(client.reconnectTimer).toBeNull();
   });
 });
