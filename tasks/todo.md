@@ -14,4 +14,5 @@
 - [x] Commit core `d8a8976` + API `238c5be`
 
 ## Phase 2 — Review + ship
-- [x] T5 review: pi-review gagal (limit Codex) → tanpa outside coverage; in-host reviewer 3 temuan (P2×2, P3) valid → diperbaiki · lalu → PR core + PR API (base `fix/bound-message-store`) → QA dev-mis
+- [x] T5 review: pi-review gagal (limit Codex) → tanpa outside coverage; in-host reviewer 3 temuan (P2×2, P3) valid → diperbaiki (`2aa1970`, `242a32c`) · PR core #23 + API maxchat-id/miaw-api#10 (base `fix/bound-message-store`, 2026-12-07)
+- [ ] QA dev-mis
