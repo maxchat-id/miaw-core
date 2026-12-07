@@ -88,9 +88,8 @@ Perubahan di dev-mis (di luar repo lokal):
 - pm2 restart count `miaw-api` = 6, semuanya restart yang disengaja. Kenaikan di atas 6 berarti crash.
 - Belum ada `pm2 save`; daftar proses tidak berubah, jadi itu tidak masalah.
 - Masalah lama dari HANDOFF sebelumnya tetap berlaku:
-  - `update()` yang gagal tidak diantre (`src/utils/sqlite-message-store.ts:314`).
-  - `connect()` yang gagal di langkah auth meninggalkan state `connecting` (`src/client/MiawClient.ts:~516`).
-  - Migrasi file korup dicoba ulang di setiap `connect`.
+  - Tiga celah dipindah ke issue #19 (2026-12-07): `update()` gagal tidak diantre, `connect()` gagal sebelum socket
+    meninggalkan `connecting` (auto-reconnect berhenti total), migrasi file korup diulang tiap connect.
   - CI miaw-api merah (dep `file:../miaw-core`).
   - Node PROD belum diverifikasi.
   - PR #14 masih open; setelah #17/#8 merge, ganti base #18 → `feat/miaw-maxchat-integration` dan #9 → `main`
