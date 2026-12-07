@@ -3,7 +3,7 @@
 Issue: https://github.com/maxchat-id/miaw-core/issues/19 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
 Asal: HANDOFF-16 §4 (celah yang ditemukan saat review #16). Sebelumnya: [HANDOFF-16.md](HANDOFF-16.md).
 
-Status: plan disetujui user 2026-12-07 (setelah cross-check R1–R10). T1, T2, T3 **selesai**; berikutnya CP1 (miaw-api routes) lalu T4 review. Tier: Full (reconnect state machine + store/migrasi). Root cause: escape (jelas dari baca kode).
+Status: plan disetujui user 2026-12-07 (setelah cross-check R1–R10). T1, T2, T3 **selesai**; CP1 hijau; berikutnya T4 review. Tier: Full (reconnect state machine + store/migrasi). Root cause: escape (jelas dari baca kode).
 
 ## Asumsi (A1 dikonfirmasi user 2026-12-07)
 

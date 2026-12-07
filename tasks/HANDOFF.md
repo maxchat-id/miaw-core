@@ -64,11 +64,11 @@ Sesi 2026-12-07 ke-1:
 - Update **non-antre** (ubah ts/placeholder) yang ikut transaksi yang di-rollback tetap masuk `pending` sebagai
   insert (perilaku lama; placeholder→nyata jadi `upgraded` saat flush, sisanya `duplicate`). Tidak diubah.
 
-## 5. Next task: CP1 lalu T4
+## 5. Next task: T4 (review)
 
-CP1: suite core sudah hijau (32/629) → tinggal miaw-api `npx vitest run test/unit/routes` (bergantung
-`file:../miaw-core`; `npm run build` core dulu). T4: review diff `6325d65..HEAD` (pi-review / code-review) →
-remediasi. T5: PR + Delivery Desk (tanya user dulu).
+CP1 hijau: core 32/629, miaw-api `vitest run test/unit/routes` 20/212 (node_modules memakai dist core terbaru).
+T4: review diff `6325d65..HEAD` (pi-review / code-review, outside voice bukan Claude) → remediasi.
+T5: PR (link #19, #16, base `feat/16-sqlite-message-store`) + Delivery Desk (tanya user dulu).
 
 ## 6. Perintah test
 
