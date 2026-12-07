@@ -10,6 +10,6 @@
 - [x] T3 CHANGELOG Fixed (+ USAGE bila perlu)
 
 ## Phase 2 — Review + QA + ship
-- [ ] T4 Review (pi-review atau laporkan tanpa outside coverage)
-- [ ] T5 QA dev-mis :3011 dengan pairing code sungguhan; logout perangkat QA
+- [x] T4 Review: pi-review gagal (limit Codex), self-review tanpa outside coverage, 2026-12-07
+- [x] T5 QA dev-mis :3011 PASS (kode → 515 → connected, A4 terbukti); perangkat QA logout, 2026-12-07
 - [ ] T6 PR ke `fix/bound-message-store`

@@ -6,27 +6,35 @@ Branch: `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e57
 
 ## 1. Status
 
-2026-12-07: plan disetujui (A1–A4). T1–T3 selesai, **belum di-commit** (working tree: `src/client/MiawClient.ts`,
-`tests/unit/pairing-code.test.ts`, `CHANGELOG.md`, `docs/USAGE.md`, `tasks/*`).
+2026-12-07: T1–T5 selesai. Commit `3067bb8` (fix) di branch lokal, **belum di-push**. Sisa T6 (push + PR), menunggu
+perintah user.
 
-- T1: 6 test baru (a)–(f) di `pairing-code.test.ts` mendorong `connect()` penuh (mock `default` makeWASocket,
-  socket `ev` EventEmitter + `end`). Merah sebelum fix: (a), (d), (f). (b), (c), (e) sudah hijau sebagai guard.
-- T2: `maybeRequestPairingCode()` dipanggil dari handler `qr`, sekali per percobaan (`pairingCodeRequested`,
-  reset di `connect()`). `qr` selalu set `qr_required`, `qr` tetap tidak dipancarkan di mode pairing code.
-  Log `{ err }`. Unit 519/519, build, lint hijau.
-- Test (g): `qr` dari socket lama (mis. poll dashboard memanggil `connect()` saat menunggu kode) dulu memicu
-  permintaan di socket baru sebelum WS-nya terbuka, artinya bug #24 terulang. Sekarang handler pairing hanya
-  bereaksi bila socket pemancar = `this.socket`. Mode QR tidak berubah.
-- T3: CHANGELOG [Unreleased] Fixed + paragraf waktu permintaan di `docs/USAGE.md` §Pairing Code.
+| Langkah | Hasil |
+|---|---|
+| T1 | 7 test (a)–(g) di `tests/unit/pairing-code.test.ts`, merah sebelum fix: (a), (d), (f), (g) |
+| T2 | Kode diminta di `qr` pertama per percobaan (`pairingCodeRequested`, reset di `connect()`), hanya dari socket aktif; state `qr_required`; log `{ err }`. Unit 519/519, build, lint hijau |
+| T3 | CHANGELOG [Unreleased] Fixed + paragraf di `docs/USAGE.md` §Pairing Code |
+| T4 | pi-review gagal (limit Codex). Self-review tanpa outside coverage, lihat §2 |
+| T5 | QA dev-mis :3011 PASS, lihat §2 |
 
-## 2. Temuan awal
+## 2. Temuan
 
-- Penyebab: `connect()` `MiawClient.ts:491` meminta kode tepat setelah socket dibuat. Baileys mengisi `creds.me`
-  sebelum `sendNode` gagal, lalu handshake login (bukan registrasi) → 401 → session dihapus.
-- Pemicu yang benar: `qr` di `connection.update` (`:655`), yang sekarang dibuang ketika `usePairingCode`.
-- `:581` membuang objek error (pino).
-- miaw-api sudah meneruskan `pairing_code`; tidak perlu diubah.
-- Belum ada pemakai pairing code di MaxChat (gateway, backend, frontend memakai QR).
+- Root cause dan fix: lihat plan.md.
+- Test (g): `connect()` saat `qr_required` membuat socket baru tanpa menutup yang lama (pre-existing). `qr` socket lama
+  dulu akan meminta kode di socket baru sebelum WS-nya terbuka. Guard hanya di cabang pairing; mode QR tidak diubah.
+- miaw-api (A2) aman: `connectIfIdle` hanya `connect()` saat `disconnected`; `pairing_code` sudah set `qr_required`.
+- Self-review, non-blocking: (1) permintaan gagal tidak di-retry dalam percobaan yang sama (sama seperti dulu);
+  (2) permintaan in-flight dari socket lama bisa memancarkan kode basi setelah `connect()` baru (jarang).
+- QA T5 (worktree core `fix/24` + API `fix/bound-message-store` `d05621e`, :3011, nomor 6289521850468):
+  - Percobaan 1: kode terbit 63 ms setelah `qr_required` (+1,26 s dari `connecting`), tanpa `loggedOut`
+    (sebelum fix: gagal 3/3). User memasukkan kode di menit ~2; HP bilang kedaluwarsa. Baileys sempat
+    `companion_finish` (`registered: true`, 20:20:03) tapi `pair-success` tidak datang. Ref QR habis
+    (60 s + 5×20 s ≈ 2 m 40 s) → `timedOut` → reconnect dengan `creds.me` → `loggedOut` → session dihapus.
+    Umur kode terikat socket yang menerbitkannya. Perilaku Baileys, bukan regresi; kandidat catatan docs.
+  - Percobaan 2: kode 20:21:31, dimasukkan segera → 515 20:21:55 → `connected` 20:21:59. Sesudah 515 tidak ada
+    `qr_required` / kode baru (A4 terbukti), stabil >35 s, GET pairing-code 404.
+  - Cleanup: `DELETE …/authentication` (loggedOut, sessionCleared), API :3011 dimatikan, worktree + `qa/24` +
+    bundle dihapus. :3001 tidak disentuh (online, restart 7, `/health` 200). Log QA: dev-mis `/tmp/qa24-api.log`.
 
 ## 3. Keputusan
 
@@ -34,14 +42,12 @@ Branch: `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e57
 
 ## 4. Berikutnya
 
-1. Commit T1–T3 (tunggu perintah user).
-2. T4 review diff (pi-review, atau laporkan tanpa outside coverage).
-3. T5 QA dev-mis :3011: buktikan A4 (tidak ada `qr`/permintaan ulang sesudah 515).
+1. T6: push `fix/24-pairing-code-timing`, PR ke `fix/bound-message-store` (tunggu perintah user).
+2. Opsional: komentar QA di issue #24 (format seperti #21), Delivery Desk bila diminta.
+3. Opsional: catat di `docs/USAGE.md` bahwa kode harus dimasukkan dalam ~2,5 menit.
 
 ## 5. Catatan
 
-- Pre-existing (bukan scope): `connect()` saat `qr_required` membuat socket baru tanpa menutup socket lama
-  (listener lama tetap hidup). Untuk pairing code sudah ditutup lewat test (g). Mode QR tidak diubah.
 - `HANDOFF.md` di root repo adalah sisa issue #8, bukan trio aktif.
 
 - #21: coding selesai, PR #23 + api#10 menunggu core#17 / api#8 merge. Lihat HANDOFF-21.
