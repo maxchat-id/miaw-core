@@ -6,6 +6,17 @@ Branch: `fix/19-store-connect-gaps` (dari `feat/16-sqlite-message-store` @ `6325
 
 ## 1. Yang baru dikerjakan
 
+Sesi 2026-12-07 ke-6 — QA dev-mis (user minta), hasil di komentar issue #19
+(https://github.com/maxchat-id/miaw-core/issues/19#issuecomment-7475534017):
+- dev-mis core **sekarang** `fix/19-store-connect-gaps` @ `0a9615a` (branch lokal, di-fetch dari URL
+  `maxchat-id/miaw-core`; `origin` di dev-mis = `biji-dev/miaw-core` dan tidak punya branch ini). api tetap
+  `feat/16-sqlite-message-store` @ `8ee0b7a`. pm2 restart count **7** (1 restart disengaja; naik = crash).
+- Item 2 lulus (script langsung di runtime dev-mis, mode memory). Lewat miaw-api sqlite tidak terjangkau: folder
+  sesi rusak tertangkap store dulu (`MESSAGE_STORE_UNAVAILABLE` → `disconnected`, sesuai desain).
+- Item 3 lulus lewat miaw-api (instance uji dengan `debug: true`; tanpa debug logger MiawClient `silent`).
+- Item 1 unit test saja. Tenant `connected`, DB 1476 baris `integrity_check ok`. `qa19*` dihapus.
+- Temuan lama (tidak diubah): pino membuang argumen kedua `logger.error(msg, error)` → penyebab error tidak tercetak.
+
 Sesi 2026-12-07 ke-5 — T5 selesai:
 - PR https://github.com/maxchat-id/miaw-core/pull/20 (base `feat/16-sqlite-message-store`). User: #18 merge dalam
   beberapa hari → tetap satu PR, item 2 tidak dipisah.
@@ -91,6 +102,10 @@ Sesi 2026-12-07 ke-1:
 - Setelah #18 merge: retarget #20 ke base baru bila GitHub tidak memindahkan otomatis; cek diff tetap 3 item.
 - Merge #20 → Delivery Desk MC-642 step 4 (Merge); step 5 hanya bila ada smoke di staging/dev-mis.
 - Tutup #19 manual setelah perubahan sampai `main`.
+
+Rollback dev-mis core: `cd ~/miaw/miaw-core && git checkout feat/16-sqlite-message-store` lalu
+`pnpm install --frozen-lockfile && pnpm build`, di miaw-api `pnpm install --frozen-lockfile && pnpm build`,
+`pm2 restart miaw-api --update-env`.
 
 ## 6. Perintah test
 
