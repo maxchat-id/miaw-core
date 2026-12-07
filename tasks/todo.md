@@ -13,3 +13,10 @@
 - [x] T4 Review: pi-review gagal (limit Codex), self-review tanpa outside coverage, 2026-12-07
 - [x] T5 QA dev-mis :3011 PASS (kode → 515 → connected, A4 terbukti); perangkat QA logout, 2026-12-07
 - [x] T6 PR #25 ke `fix/bound-message-store`, komentar QA di #24, catatan umur kode di USAGE, 2026-12-07
+
+## Phase 3 — Kode kedaluwarsa (T7, opsi 2)
+- [x] Core test (h)–(m) merah (h) → fix `10b4a3a`; unit 525/525, build, lint hijau
+- [x] Docs USAGE + CHANGELOG (ganti klaim "2.5 minutes")
+- [x] miaw-api `fix/24-pairing-code-expiry` `9d9cbd3`: kosongkan `lastPairingCode` saat `disconnected`; 422/422
+- [x] QA dev-mis PASS: kode kedaluwarsa 21:06:08 → `disconnected` (timedOut), tanpa reconnect/`loggedOut`, GET 404, session kosong; kode kedua (dimasukkan ~40 s) → 515 → `connected`; perangkat logout
+- [ ] Push core, PR api, update PR #25 + komentar #24

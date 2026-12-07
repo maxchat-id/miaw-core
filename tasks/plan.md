@@ -69,6 +69,10 @@ Repro (issue #24): 3/3 percobaan tanpa proxy di dev-mis. Permintaan gagal di +50
 - T5 QA dev-mis di worktree terisolasi (:3011, seperti #21): pairing code sungguhan dengan nomor test →
   kode terbit, dimasukkan di HP, 515, `connected`. Lalu logout perangkat QA.
 - T6 PR (base `fix/bound-message-store`), Delivery Desk bila diminta.
+- T7 Kode kedaluwarsa (ditambahkan 2026-12-07 atas permintaan user, opsi 2): socket aktif tutup setelah kode
+  diminta dan bukan 515 → `invalidateSessionData()`, state `disconnected`, tanpa reconnect, tanpa `loggedOut`
+  palsu; `connect()` berikutnya menerbitkan kode baru. miaw-api: kosongkan `lastPairingCode` saat `disconnected`.
+  Test (h)–(m) + test API → QA dev-mis (biarkan kode kedaluwarsa, lalu kode kedua dipakai).
 
 ## Decisions log
 
@@ -77,4 +81,7 @@ Repro (issue #24): 3/3 percobaan tanpa proxy di dev-mis. Permintaan gagal di +50
   `qr`), jadi 4 test guard lama tidak perlu diubah. Reset di `connect()` setelah `connectionAttemptGeneration`.
 - 2026-12-07 Tambah test (g) + guard `socket === this.socket` hanya di cabang pairing code: `connect()` saat
   `qr_required` tidak menutup socket lama, dan `qr` socket lama akan meminta kode di socket baru yang belum terbuka.
-- 2026-12-07 Log: `logger.error({ err }, msg)`. File ini belum punya pola objek-pertama, ini yang pertama.
+- 2026-12-07 Log: `logger.error({ err }, msg)`.
+- 2026-12-07 T7 masuk #24 (gejala sama: `loggedOut` + session terhapus). User pilih opsi 2 (berhenti bersih,
+  kode baru hanya lewat `connect()`) karena tiap permintaan kode memberi notifikasi ke HP; kode otomatis = spam
+  dan risiko batas WhatsApp. A2 gugur: PR pendamping miaw-api (`fix/24-pairing-code-expiry`). File ini belum punya pola objek-pertama, ini yang pertama.
