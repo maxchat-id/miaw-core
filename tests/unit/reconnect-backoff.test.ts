@@ -64,7 +64,9 @@ describe("scheduleReconnect backoff + pre-login cap", () => {
       const delays = setTimeoutSpy.mock.calls.map((c: unknown[]) => Number(c[1]));
       expect(delays).toContain(expected[i]);
       // Cancel the pending timer so the stubbed connect() never fires.
-      if (client.reconnectTimer) clearTimeout(client.reconnectTimer);
+      // As if the timer had run: it nulls itself.
+      clearTimeout(client.reconnectTimer);
+      client.reconnectTimer = null;
     }
   });
 
@@ -77,7 +79,9 @@ describe("scheduleReconnect backoff + pre-login cap", () => {
     // First PRELOGIN_MAX_RECONNECT_ATTEMPTS calls schedule successfully.
     for (let i = 0; i < THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS; i++) {
       client.scheduleReconnect();
-      if (client.reconnectTimer) clearTimeout(client.reconnectTimer);
+      // As if the timer had run: it nulls itself.
+      clearTimeout(client.reconnectTimer);
+      client.reconnectTimer = null;
     }
     expect(client.reconnectAttempts).toBe(
       THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS
@@ -101,7 +105,9 @@ describe("scheduleReconnect backoff + pre-login cap", () => {
     // Well beyond the pre-login cap; a registered session keeps retrying.
     for (let i = 0; i < THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS + 3; i++) {
       client.scheduleReconnect();
-      if (client.reconnectTimer) clearTimeout(client.reconnectTimer);
+      // As if the timer had run: it nulls itself.
+      clearTimeout(client.reconnectTimer);
+      client.reconnectTimer = null;
     }
     expect(errorSpy).not.toHaveBeenCalled();
     expect(client.reconnectAttempts).toBe(
@@ -121,7 +127,9 @@ describe("scheduleReconnect backoff + pre-login cap", () => {
 
     for (let i = 0; i < THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS + 3; i++) {
       client.scheduleReconnect();
-      if (client.reconnectTimer) clearTimeout(client.reconnectTimer);
+      // As if the timer had run: it nulls itself.
+      clearTimeout(client.reconnectTimer);
+      client.reconnectTimer = null;
     }
     expect(errorSpy).not.toHaveBeenCalled();
     expect(client.reconnectAttempts).toBe(

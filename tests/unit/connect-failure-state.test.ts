@@ -150,6 +150,33 @@ describe("connection state after a failed connect()", () => {
     expect(client.connectionState).toBe("disconnected");
     expect(client.reconnectTimer).toBeFalsy();
   });
+
+  it("emits no reconnecting state for a close the attempt cap will not retry", async () => {
+    const { client } = makeClient({ maxReconnectAttempts: 2 });
+    client.authState = { creds: { registered: true } };
+    client.reconnectAttempts = 2;
+    const states: string[] = [];
+    client.on("connection", (state: string) => states.push(state));
+
+    await closeWith(client, 428);
+
+    expect(states).toEqual(["disconnected"]);
+  });
+
+  it("stays reconnecting when a manual connect() fails while the last attempt is pending", async () => {
+    const { client, initialize } = makeClient({ maxReconnectAttempts: 1 });
+
+    await client.connect();
+    expect(client.connectionState).toBe("reconnecting");
+
+    // The cap is used up by the pending attempt; it must still count as scheduled.
+    await client.connect();
+    expect(client.connectionState).toBe("reconnecting");
+
+    await jest.advanceTimersByTimeAsync(TIMEOUTS.RECONNECT_DELAY);
+    expect(initialize).toHaveBeenCalledTimes(3);
+    expect(client.connectionState).toBe("disconnected");
+  });
 });
 
 describe("watchdog and scheduled reconnects", () => {

@@ -775,8 +775,13 @@ export class MiawClient extends EventEmitter {
       if (connection === "close") {
         const shouldReconnect = this.handleDisconnect(lastDisconnect);
 
-        // At the attempt cap nothing is scheduled: not `reconnecting` then.
-        if (shouldReconnect && this.options.autoReconnect && !this.scheduleReconnect()) {
+        // Nothing scheduled after all (disposed meanwhile): not `reconnecting` then.
+        if (
+          shouldReconnect &&
+          this.options.autoReconnect &&
+          !this.scheduleReconnect() &&
+          this.connectionState === "reconnecting"
+        ) {
           this.updateConnectionState("disconnected");
         }
       } else if (connection === "open") {
@@ -2117,9 +2122,11 @@ export class MiawClient extends EventEmitter {
     // that needed connecting — miaw-api's connectIfIdle() did exactly that and
     // tore down the handshake, which WhatsApp then rejected as loggedOut,
     // wiping the freshly issued credentials.
-    this.updateConnectionState(
-      this.willReconnectAfter(statusCode) ? "reconnecting" : "disconnected"
-    );
+    // At the attempt cap nothing will be scheduled: not `reconnecting` then.
+    const reconnecting =
+      this.willReconnectAfter(statusCode) &&
+      (this.reconnectTimer !== null || this.reconnectAttempts < this.maxReconnectAttempts());
+    this.updateConnectionState(reconnecting ? "reconnecting" : "disconnected");
     this.emit("disconnected", reason, statusCode);
 
     // Reset label sync state so next connection will trigger fresh sync
@@ -2162,27 +2169,11 @@ export class MiawClient extends EventEmitter {
     // reach here after teardown; bail silently instead of crashing the process.
     if (this.disposed) return false;
 
-    // Sessions that have never registered (fresh QR/pairing logins) are capped at
-    // a small number of attempts: if WhatsApp rejects the registration handshake
-    // (e.g. statusCode 428) before issuing a QR, retrying ~40 times/2min just
-    // hammers registration and can get the IP rate-limited. Established sessions
-    // keep the configured (possibly Infinite) limit but now with backoff.
-    //
-    // `creds.registered` can read false on a working rc13 session, but `creds.me`
-    // is only set once a session has successfully paired — so treat either as an
-    // established (post-login) session that should keep retrying.
-    const registered = Boolean(
-      this.authState?.creds?.registered || this.authState?.creds?.me
-    );
-    const maxAttempts = registered
-      ? this.options.maxReconnectAttempts
-      : Math.min(
-          this.options.maxReconnectAttempts,
-          THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS
-        );
-
+    const maxAttempts = this.maxReconnectAttempts();
     if (this.reconnectAttempts >= maxAttempts) {
-      const message = registered
+      // The last allowed attempt is still pending: a reconnect stays scheduled.
+      if (this.reconnectTimer) return true;
+      const message = this.isRegistered()
         ? "Max reconnection attempts reached"
         : `Could not register with WhatsApp after ${this.reconnectAttempts} attempts (no QR issued)`;
       this.logger.error(message);
@@ -2214,6 +2205,26 @@ export class MiawClient extends EventEmitter {
       this.connect();  // This will set state to "connecting"
     }, delay);
     return true;
+  }
+
+  /** Whether this session has paired with WhatsApp before. */
+  private isRegistered(): boolean {
+    // `creds.registered` can read false on a working rc13 session, but `creds.me`
+    // is only set once a session has successfully paired — so treat either as an
+    // established (post-login) session that should keep retrying.
+    return Boolean(this.authState?.creds?.registered || this.authState?.creds?.me);
+  }
+
+  /** Reconnect attempts allowed before giving up. */
+  private maxReconnectAttempts(): number {
+    // Sessions that have never registered (fresh QR/pairing logins) are capped at
+    // a small number of attempts: if WhatsApp rejects the registration handshake
+    // (e.g. statusCode 428) before issuing a QR, retrying ~40 times/2min just
+    // hammers registration and can get the IP rate-limited. Established sessions
+    // keep the configured (possibly Infinite) limit but now with backoff.
+    return this.isRegistered()
+      ? this.options.maxReconnectAttempts
+      : Math.min(this.options.maxReconnectAttempts, THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS);
   }
 
   /**

@@ -476,6 +476,24 @@ describe("SqliteMessageStore", () => {
       expect(corrupt).toHaveBeenCalledTimes(1);
     });
 
+    it("reports a corrupt file only once what it held is committed", async () => {
+      writeTruncatedFile("messages.json", many(5), "m3");
+      let store = open();
+      fillDisk(store);
+      const corrupt = jest.fn();
+
+      // A big prepared message cannot be written: nothing is committed or reported.
+      await expect(
+        store.migrate({ prepare: (m) => ({ ...m, text: "x".repeat(20_000) }), onCorruptFile: corrupt })
+      ).rejects.toThrow();
+      expect(corrupt).not.toHaveBeenCalled();
+
+      freeDisk(store);
+      store = reopen(store);
+      expect(await store.migrate({ onCorruptFile: corrupt })).toBe(3);
+      expect(corrupt).toHaveBeenCalledTimes(1);
+    });
+
     it("still imports the untrimmed copy after a corrupt messages.json", async () => {
       writeTruncatedFile("messages.json", many(5), "m3");
       writeStoreFile("messages.json.untrimmed", { [CHAT_B]: [message("b1", { from: CHAT_B })] });

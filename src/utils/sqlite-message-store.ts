@@ -665,12 +665,10 @@ export class SqliteMessageStore implements MessageStore {
           });
         }
         if (!isOpen()) return imported;
-        if (damage) {
-          // The messages read before the damage go in with the mark.
-          corrupt.push(name);
-          options.onCorruptFile?.(damage);
-        }
+        // The messages read before the damage go in with the mark, then it is reported.
+        if (damage) corrupt.push(name);
         commit(batch, { file: file + 1 });
+        if (damage) options.onCorruptFile?.(damage);
       }
 
       this.transaction(() => {
