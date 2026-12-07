@@ -16,7 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   login, which WhatsApp rejected with 401. The code is now requested on the
   first `qr` update of each connection attempt, once the server asks for a
   registration, and the state moves to `qr_required` while it waits, as with QR
-  login. A failed request now logs its cause. (#24)
+  login. A failed request now logs its cause. An expired code (its connection
+  closed before pairing completed) no longer ends in a false `loggedOut`: the
+  client drops the never-paired credentials, stops in `disconnected` without
+  reconnecting, and the next `connect()` issues a new code. (#24)
 - **The message store no longer grows without limit.** Every message ever
   received used to stay in memory and in `messages.json`, and the whole store
   was rewritten once a second while messages kept arriving. An instance in busy

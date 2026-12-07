@@ -671,7 +671,13 @@ export class MiawClient extends EventEmitter {
       // Handle connection state
       if (connection === "close") {
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
-        const shouldReconnect = this.handleDisconnect(lastDisconnect);
+        // A pairing code dies with the socket that issued it; only the 515
+        // after a successful pairing means it was used.
+        const pairingCodeExpired =
+          socket === this.socket &&
+          this.pairingCodeRequested &&
+          statusCode !== DisconnectReason.restartRequired;
+        const shouldReconnect = this.handleDisconnect(lastDisconnect, pairingCodeExpired);
 
         if (shouldReconnect && this.options.autoReconnect) {
           this.scheduleReconnect(statusCode === DisconnectReason.restartRequired);
@@ -2025,7 +2031,7 @@ export class MiawClient extends EventEmitter {
    * Handle disconnection
    * @returns true if should reconnect
    */
-  private handleDisconnect(lastDisconnect: any): boolean {
+  private handleDisconnect(lastDisconnect: any, pairingCodeExpired = false): boolean {
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
     const reason = DisconnectReason[statusCode] || "unknown";
 
@@ -2038,7 +2044,9 @@ export class MiawClient extends EventEmitter {
     // tore down the handshake, which WhatsApp then rejected as loggedOut,
     // wiping the freshly issued credentials.
     this.updateConnectionState(
-      this.willReconnectAfter(statusCode) ? "reconnecting" : "disconnected"
+      this.willReconnectAfter(statusCode) && !pairingCodeExpired
+        ? "reconnecting"
+        : "disconnected"
     );
     this.emit("disconnected", reason, statusCode);
 
@@ -2050,6 +2058,16 @@ export class MiawClient extends EventEmitter {
     if (this.loggingOut) {
       this.logger.info("Logout in progress, skipping auto-reconnect");
       this.loggingOut = false;  // Reset flag
+      return false;
+    }
+
+    // requestPairingCode() wrote creds.me, so a reconnect would log in with it
+    // and WhatsApp would answer loggedOut. Drop the never-paired creds and
+    // wait for connect(), which issues a new code; reissuing on our own would
+    // notify the phone with no one there to type the code.
+    if (pairingCodeExpired) {
+      this.logger.info("Pairing code expired; call connect() for a new code");
+      this.invalidateSessionData();
       return false;
     }
 

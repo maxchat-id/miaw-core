@@ -153,9 +153,13 @@ after `connect()` resolves, and the state moves to `qr_required`. One code is
 issued per connection attempt: WhatsApp's background QR refreshes do not
 request a new one.
 
-Enter the code promptly. It only lives as long as the connection that issued
-it, about 2.5 minutes. When that runs out the connection closes, the half-made
-session is dropped (`loggedOut`), and the next `connect()` issues a new code.
+Enter the code promptly: WhatsApp expires it quickly (about a minute in
+testing), and it dies with the connection that issued it. When that connection
+closes before pairing completes, the client does not reconnect: it drops the
+never-paired credentials, moves to `disconnected` (the `disconnected` event
+carries the real reason, not `loggedOut`), and waits. Call `connect()` again to
+get a new code; it is not reissued on its own, because every code request
+notifies the phone.
 
 ```typescript
 const client = new MiawClient({

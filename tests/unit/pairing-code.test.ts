@@ -11,7 +11,12 @@ import { jest, describe, beforeEach, afterEach, it, expect } from "@jest/globals
 jest.unstable_mockModule("@whiskeysockets/baileys", () => ({
   default: jest.fn(),
   makeWASocket: jest.fn(),
-  DisconnectReason: { loggedOut: 401 },
+  DisconnectReason: {
+    loggedOut: 401,
+    timedOut: 408,
+    connectionReplaced: 440,
+    restartRequired: 515,
+  },
   fetchLatestBaileysVersion: jest
     .fn<() => Promise<unknown>>()
     .mockResolvedValue({ version: [2, 2413, 1] }),
@@ -246,5 +251,120 @@ describe("pairing-code request timing (#24)", () => {
 
     expect(client.connectionState).toBe("qr_required");
     expect(qrs).toEqual([]);
+  });
+
+  /**
+   * A pairing code dies with the socket that issued it, and the request left
+   * creds.me behind. Reconnecting would log in with it and get a false
+   * loggedOut, so stop cleanly instead: the next connect() issues a new code.
+   */
+  describe("expired code (#24 T7)", () => {
+    const close = (statusCode: number, target = lastSocket()) =>
+      target.ev.emit("connection.update", {
+        connection: "close",
+        lastDisconnect: { error: { output: { statusCode } } },
+      });
+
+    async function waitingForCode(): Promise<{
+      scheduleReconnect: jest.Mock<any>;
+      clearSession: jest.Mock<any>;
+      states: string[];
+    }> {
+      client = connectClient({
+        usePairingCode: true,
+        phoneNumber: PHONE,
+        autoReconnect: true,
+      });
+      const scheduleReconnect = jest
+        .spyOn(client, "scheduleReconnect")
+        .mockImplementation(() => {}) as unknown as jest.Mock<any>;
+      const clearSession = jest
+        .spyOn(client.authHandler, "clearSession")
+        .mockReturnValue(true) as unknown as jest.Mock<any>;
+      await client.connect();
+      emitQr("qr-1");
+      await flush();
+      const states: string[] = [];
+      client.on("connection", (state: string) => states.push(state));
+      return { scheduleReconnect, clearSession, states };
+    }
+
+    it("(h) a close after the code was issued stops in disconnected and drops the creds", async () => {
+      const { scheduleReconnect, clearSession, states } = await waitingForCode();
+
+      close(408); // QR refs ran out
+
+      expect(states).toEqual(["disconnected"]);
+      expect(scheduleReconnect).not.toHaveBeenCalled();
+      expect(clearSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("(i) the post-pairing 515 still reconnects and keeps the creds", async () => {
+      const { scheduleReconnect, clearSession, states } = await waitingForCode();
+
+      close(515);
+
+      expect(states).toEqual(["reconnecting"]);
+      expect(scheduleReconnect).toHaveBeenCalledWith(true);
+      expect(clearSession).not.toHaveBeenCalled();
+    });
+
+    it("(j) a close before any code was issued keeps the normal reconnect", async () => {
+      client = connectClient({
+        usePairingCode: true,
+        phoneNumber: PHONE,
+        autoReconnect: true,
+      });
+      const scheduleReconnect = jest
+        .spyOn(client, "scheduleReconnect")
+        .mockImplementation(() => {});
+      const clearSession = jest.spyOn(client.authHandler, "clearSession");
+      await client.connect();
+
+      close(408);
+
+      expect(client.connectionState).toBe("reconnecting");
+      expect(scheduleReconnect).toHaveBeenCalledTimes(1);
+      expect(clearSession).not.toHaveBeenCalled();
+    });
+
+    it("(k) a superseded socket's close does not drop the current attempt", async () => {
+      const { scheduleReconnect, clearSession } = await waitingForCode();
+      const old = lastSocket();
+      await client.connect();
+      emitQr("qr-new");
+      await flush();
+      scheduleReconnect.mockClear();
+
+      close(408, old);
+
+      expect(clearSession).not.toHaveBeenCalled();
+    });
+
+    it("(l) connect() after an expired code issues a new one", async () => {
+      await waitingForCode();
+      close(408);
+
+      await client.connect();
+      emitQr("qr-2");
+      await flush();
+
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1].requestPairingCode).toHaveBeenCalledTimes(1);
+    });
+
+    it("(m) without usePairingCode a close keeps the normal reconnect", async () => {
+      client = connectClient({ phoneNumber: PHONE, autoReconnect: true });
+      const scheduleReconnect = jest
+        .spyOn(client, "scheduleReconnect")
+        .mockImplementation(() => {});
+      await client.connect();
+      emitQr("qr-1");
+
+      close(408);
+
+      expect(client.connectionState).toBe("reconnecting");
+      expect(scheduleReconnect).toHaveBeenCalledTimes(1);
+    });
   });
 });
