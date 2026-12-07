@@ -147,6 +147,12 @@ Connect by entering an 8-character code in WhatsApp (Linked Devices → Link wit
 phone number) instead of scanning a QR — ideal for headless/server deploys. QR
 emission is suppressed in this mode.
 
+The code is requested once the connection is open and WhatsApp asks for a
+registration (the moment a QR would be issued), so `pairing_code` fires shortly
+after `connect()` resolves, and the state moves to `qr_required`. One code is
+issued per connection attempt: WhatsApp's background QR refreshes do not
+request a new one.
+
 ```typescript
 const client = new MiawClient({
   instanceId: "bot1",
