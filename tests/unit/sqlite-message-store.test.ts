@@ -652,4 +652,143 @@ describe("SqliteMessageStore", () => {
       expect(store.get(CHAT_A, "m1")?.id).toBe("m1");
     });
   });
+
+  describe("when an update cannot be written", () => {
+    const big = "x".repeat(20_000);
+    // What MiawClient changes: a poll's raw message, a message's mentions.
+    const vote = (m: MiawMessage): MiawMessage => ({ ...m, raw: { ...m.raw, vote: big } });
+    const mention = (m: MiawMessage): MiawMessage => ({
+      ...m,
+      mentions: Array.from({ length: 1000 }, (_, i) => ({ jid: `${i}@lid`, phone: `62800000${i}` })),
+    });
+
+    function payloadInDb(store: SqliteMessageStore, id: string): MiawMessage {
+      const row = dbOf(store).prepare("SELECT payload FROM messages WHERE id = ?").get(id);
+      return JSON.parse(row!.payload as string) as MiawMessage;
+    }
+
+    it.each([
+      ["a poll vote", vote],
+      ["mentions", mention],
+    ])("keeps %s and writes it once the database recovers", (_, change) => {
+      let store = open();
+      store.put(message("m1"));
+      store.put(message("m2"));
+      fillDisk(store);
+
+      expect(store.update(CHAT_A, "m1", change)).toBe(true);
+      expect(errors).toHaveLength(1);
+      expect(payloadInDb(store, "m1")).toEqual(message("m1"));
+
+      freeDisk(store);
+      store.put(message("m3"));
+      expect(payloadInDb(store, "m1")).toEqual(change(message("m1")));
+      store = reopen(store);
+
+      expect(store.get(CHAT_A, "m1")).toEqual(change(message("m1")));
+      expect(store.get(CHAT_A, "m2")).toEqual(message("m2"));
+      expect(store.counts().get(CHAT_A)).toBe(3);
+      expect(store.stats()).toEqual({ chats: 1, messages: 3 });
+    });
+
+    it("returns the update from every database read once the cache has dropped it", () => {
+      const store = open({ cacheLimits: { maxMessagesPerChat: 1, maxStoredMessages: 10000 } });
+      store.put(message("m1"));
+      fillDisk(store);
+      store.update(CHAT_A, "m1", vote);
+      for (let index = 2; index < 6; index++) store.put(message(`m${index}`, { timestamp: 2000 }));
+      expect(store.list(CHAT_A).map((m) => m.id)).not.toContain("m1");
+
+      const updated = vote(message("m1"));
+      expect(store.get(CHAT_A, "m1")).toEqual(updated);
+      expect(store.findMessages({ id: "m1" })).toEqual([{ chatJid: CHAT_A, message: updated }]);
+      expect(store.page(CHAT_A, { limit: 5 }).messages[0]).toEqual(updated);
+      expect(store.oldest(CHAT_A)).toEqual(updated);
+      expect(store.counts().get(CHAT_A)).toBe(5);
+    });
+
+    it("keeps an update its transaction rolled back", () => {
+      let store = open();
+      store.put(message("m1"));
+      store.transaction(() => {
+        store.update(CHAT_A, "m1", (m) => ({ ...m, raw: { ...m.raw, vote: "yes" } }));
+        fillDisk(store);
+        store.put(bulky("m2"));
+      });
+
+      freeDisk(store);
+      store = reopen(store);
+      expect(store.get(CHAT_A, "m1")?.raw).toMatchObject({ vote: "yes" });
+      expect(store.get(CHAT_A, "m2")?.id).toBe("m2");
+      expect(store.counts().get(CHAT_A)).toBe(2);
+    });
+
+    it("keeps the newest version of a message inserted and updated in a rolled-back transaction", () => {
+      let store = open();
+      store.transaction(() => {
+        store.put(message("m1"));
+        store.update(CHAT_A, "m1", (m) => ({ ...m, raw: { ...m.raw, vote: "yes" } }));
+        fillDisk(store);
+        store.put(bulky("m2"));
+      });
+
+      freeDisk(store);
+      store = reopen(store);
+      expect(store.get(CHAT_A, "m1")?.raw).toMatchObject({ vote: "yes" });
+      expect(store.counts().get(CHAT_A)).toBe(2);
+    });
+
+    it("drops the oldest pending update first past the limit", () => {
+      let store = open({ maxPendingWrites: 3 });
+      for (const id of ["m1", "m2", "m3"]) store.put(message(id));
+      fillDisk(store);
+      for (const id of ["m1", "m2", "m3"]) store.update(CHAT_A, id, vote);
+      store.put(bulky("m4"));
+
+      freeDisk(store);
+      store = reopen(store);
+      expect(store.get(CHAT_A, "m1")).toEqual(message("m1"));
+      expect(store.get(CHAT_A, "m2")).toEqual(vote(message("m2")));
+      expect(store.get(CHAT_A, "m3")).toEqual(vote(message("m3")));
+      expect(store.get(CHAT_A, "m4")?.id).toBe("m4");
+      expect(errors).toHaveLength(2);
+    });
+
+    it("reports one error until every pending update is written", () => {
+      const store = open();
+      for (const id of ["m1", "m2", "m3"]) store.put(message(id));
+      fillDisk(store);
+      store.update(CHAT_A, "m1", vote);
+      // Same size: written in place, so it succeeds while the disk is full.
+      store.update(CHAT_A, "m2", (m) => ({ ...m, text: "text m9" }));
+      expect(payloadInDb(store, "m2").text).toBe("text m9");
+      store.update(CHAT_A, "m3", vote);
+      expect(errors).toHaveLength(1);
+    });
+
+    it("does not keep an update that changes a placeholder or the time", () => {
+      let store = open();
+      store.put(placeholder("p1"));
+      store.put(message("m1"));
+      fillDisk(store);
+      store.update(CHAT_A, "p1", (m) => ({ ...m, type: "text", text: big }));
+      store.update(CHAT_A, "m1", (m) => ({ ...vote(m), timestamp: 3000 }));
+
+      freeDisk(store);
+      store = reopen(store);
+      expect(store.get(CHAT_A, "p1")).toEqual(placeholder("p1"));
+      expect(store.get(CHAT_A, "m1")).toEqual(message("m1"));
+    });
+
+    it("prunes a pending update with its message", async () => {
+      const store = open();
+      store.put(message("m1"));
+      fillDisk(store);
+      store.update(CHAT_A, "m1", vote);
+
+      await store.prune(2000);
+      expect(store.get(CHAT_A, "m1")).toBeUndefined();
+      expect(store.findMessages({ id: "m1" })).toEqual([]);
+    });
+  });
 });

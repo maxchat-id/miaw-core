@@ -10,7 +10,9 @@
  * When a write fails (disk full, I/O error) the message still counts as
  * stored: it goes to the cache and to a pending list that the cache cannot
  * evict, which dedup also checks and which is written at the next put that
- * reaches the database.
+ * reaches the database. A failed update that leaves the message where it was
+ * (same time, same placeholder state) is kept the same way, in its own list
+ * that only ever replaces a row.
  *
  *   put(message)
  *     ├─ pending writes? → write them first (one transaction)
@@ -232,6 +234,12 @@ function prepareStatements(db: DatabaseSync) {
   };
 }
 
+/** A write to keep for later: a put, or an update kept as `pendingUpdates`. */
+interface PendingWrite {
+  message: MiawMessage;
+  update: boolean;
+}
+
 function parse(payload: unknown): MiawMessage {
   return JSON.parse(payload as string) as MiawMessage;
 }
@@ -245,8 +253,12 @@ export class SqliteMessageStore implements MessageStore {
   // database, by `pendingKey`, oldest first.
   private pending: Map<string, MiawMessage> = new Map();
   private pendingWithoutId = 0;
+  // Updates of messages in the database not yet written, by `keyOf`, oldest
+  // first. Only updates that keep the row's time and placeholder state, so
+  // counts and order need no correction for them.
+  private pendingUpdates: Map<string, MiawMessage> = new Map();
   // Written inside the running transaction: pending again if it rolls back.
-  private transactionWrites: MiawMessage[] | undefined;
+  private transactionWrites: PendingWrite[] | undefined;
   private failing = false;
   private droppingReported = false;
   // Set while messages.json is imported: retention waits for it.
@@ -324,7 +336,7 @@ export class SqliteMessageStore implements MessageStore {
     } catch (error) {
       // Dedup against the cache, as when there is no database.
       result = this.cache.put(message);
-      if (result !== "duplicate") this.writeFailed(error, [message]);
+      if (result !== "duplicate") this.writeFailed(error, [{ message, update: false }]);
       return result;
     }
     if (result === "duplicate") return result;
@@ -333,7 +345,7 @@ export class SqliteMessageStore implements MessageStore {
       this.write(statements, message, result);
       this.writeSucceeded();
     } catch (error) {
-      this.writeFailed(error, [message]);
+      this.writeFailed(error, [{ message, update: false }]);
     }
     this.cache.put(message);
     return result;
@@ -341,10 +353,11 @@ export class SqliteMessageStore implements MessageStore {
 
   get(chatJid: string, id: string): MiawMessage | undefined {
     if (!this.statements || !id) return undefined;
-    const cached = this.cache.get(chatJid, id) ?? this.pending.get(this.keyOf(chatJid, id));
+    const key = this.keyOf(chatJid, id);
+    const cached = this.cache.get(chatJid, id) ?? this.pending.get(key);
     if (cached) return cached;
     const row = this.statements.get.get(chatJid, id);
-    return row ? parse(row.payload) : undefined;
+    return row ? (this.pendingUpdates.get(key) ?? parse(row.payload)) : undefined;
   }
 
   findMessages(query: { id: string; fromMe?: boolean }): StoredMessageMatch[] {
@@ -352,6 +365,9 @@ export class SqliteMessageStore implements MessageStore {
     const byChat = new Map<string, MiawMessage>();
     for (const row of this.statements.byId.all(query.id)) {
       byChat.set(row.chat_jid as string, parse(row.payload));
+    }
+    for (const message of this.pendingUpdates.values()) {
+      if (message.id === query.id && byChat.has(message.from)) byChat.set(message.from, message);
     }
     for (const message of this.pending.values()) {
       if (message.id === query.id) byChat.set(message.from, message);
@@ -376,12 +392,17 @@ export class SqliteMessageStore implements MessageStore {
     if (this.pending.has(key)) {
       this.pending.set(key, next);
     } else {
+      // Kept for later only when it moves nothing: same row, time and placeholder state.
+      const update =
+        next.from === current.from &&
+        next.id === current.id &&
+        timestampOf(next) === timestampOf(current) &&
+        isPlaceholderMessage(next) === isPlaceholderMessage(current);
       try {
-        this.write(statements, next, "upgraded");
+        this.write(statements, next, "upgraded", update);
         this.writeSucceeded();
       } catch (error) {
-        // Not kept for later: a pending write never replaces a real message.
-        this.reportFailure(error);
+        this.writeFailed(error, update ? [{ message: next, update }] : []);
       }
     }
     if (!this.cache.update(chatJid, id, () => next)) this.cache.put(next);
@@ -406,7 +427,7 @@ export class SqliteMessageStore implements MessageStore {
     const rows: { message: MiawMessage; at: MessagePosition }[] = this.statements.page
       .all(chatJid, ts, ts, seq, limit + 1)
       .map((row) => ({
-        message: parse(row.payload),
+        message: this.withPendingUpdate(parse(row.payload)),
         at: { ts: Number(row.ts), seq: Number(row.seq) },
       }));
 
@@ -467,8 +488,10 @@ export class SqliteMessageStore implements MessageStore {
 
     // Synchronous: the first chunk is deleted before prune() returns.
     void this.cache.prune(before);
-    for (const [key, message] of this.pending) {
-      if (timestampOf(message) < before) this.pending.delete(key);
+    for (const queue of [this.pending, this.pendingUpdates]) {
+      for (const [key, message] of queue) {
+        if (timestampOf(message) < before) queue.delete(key);
+      }
     }
 
     let pruned = 0;
@@ -677,6 +700,7 @@ export class SqliteMessageStore implements MessageStore {
       this.statements = undefined;
       this.transactionWrites = undefined;
       this.pending.clear();
+      this.pendingUpdates.clear();
       this.cache.clear();
       this.failing = false;
       this.droppingReported = false;
@@ -735,7 +759,7 @@ export class SqliteMessageStore implements MessageStore {
     return row.placeholder === 1 && !isPlaceholderMessage(message) ? "upgraded" : "duplicate";
   }
 
-  private write(statements: Statements, message: MiawMessage, result: PutResult): void {
+  private write(statements: Statements, message: MiawMessage, result: PutResult, update = false): void {
     const fromMe = message.fromMe ? 1 : 0;
     const ts = timestampOf(message);
     const placeholder = isPlaceholderMessage(message) ? 1 : 0;
@@ -745,14 +769,20 @@ export class SqliteMessageStore implements MessageStore {
     } else {
       statements.replace.run(fromMe, ts, placeholder, payload, message.from, message.id);
     }
-    this.transactionWrites?.push(message);
+    // Written now: a pending update of it is older.
+    if (message.id) this.pendingUpdates.delete(this.keyOf(message.from, message.id));
+    this.transactionWrites?.push({ message, update });
   }
 
-  /** Write every pending message; they stay pending when that fails. */
+  /**
+   * Write every pending message, then every pending update; they stay
+   * pending when that fails.
+   */
   private writePending(): void {
     const statements = this.statements;
-    if (!statements || this.pending.size === 0) return;
+    if (!statements || (this.pending.size === 0 && this.pendingUpdates.size === 0)) return;
     const messages = [...this.pending.values()];
+    const updates = [...this.pendingUpdates.values()];
 
     try {
       this.transaction(() => {
@@ -760,14 +790,17 @@ export class SqliteMessageStore implements MessageStore {
           const result = this.dedup(statements, message);
           if (result !== "duplicate") this.write(statements, message, result);
         }
+        // An update replaces the row only: one pruned meanwhile stays gone.
+        for (const message of updates) this.write(statements, message, "upgraded", true);
         // Inside a running transaction they are pending again if it rolls back.
         this.pending.clear();
+        this.pendingUpdates.clear();
       });
     } catch (error) {
       this.writeFailed(error, []);
       return;
     }
-    if (this.pending.size === 0) this.writeSucceeded();
+    this.writeSucceeded();
   }
 
   private putPending(key: string, message: MiawMessage): PutResult {
@@ -789,7 +822,7 @@ export class SqliteMessageStore implements MessageStore {
     if (written.length > 0 || error) this.writeFailed(error, written);
   }
 
-  private writeFailed(error: unknown, messages: MiawMessage[]): void {
+  private writeFailed(error: unknown, writes: PendingWrite[]): void {
     if (this.transactionWrites) {
       // The transaction cannot commit now: undo it, so its writes and these
       // become pending, and the rest of it writes outside a transaction.
@@ -800,19 +833,31 @@ export class SqliteMessageStore implements MessageStore {
       } catch {
         // SQLite may have rolled back already.
       }
-      messages = [...written, ...messages];
+      writes = [...written, ...writes];
     }
 
-    for (const message of messages) {
+    // In the order they were written: an update of a pending message replaces it.
+    for (const { message, update } of writes) {
       const key = this.pendingKey(message) ?? `\u0001${this.pendingWithoutId++}`;
-      if (!this.pending.has(key)) this.pending.set(key, message);
+      if (update && this.pending.has(key)) {
+        this.pending.set(key, message);
+      } else if (update) {
+        this.pendingUpdates.delete(key);
+        this.pendingUpdates.set(key, message);
+      } else if (!this.pending.has(key)) {
+        this.pending.set(key, message);
+        this.pendingUpdates.delete(key);
+      }
     }
+    // Updates go first: the database still has an older version of each.
     const max = this.options.maxPendingWrites ?? DEFAULT_MAX_PENDING_WRITES;
     let dropped = 0;
-    for (const key of this.pending.keys()) {
-      if (this.pending.size <= max) break;
-      this.pending.delete(key);
-      dropped++;
+    for (const queue of [this.pendingUpdates, this.pending]) {
+      for (const key of queue.keys()) {
+        if (this.pending.size + this.pendingUpdates.size <= max) break;
+        queue.delete(key);
+        dropped++;
+      }
     }
 
     if (error) this.reportFailure(error);
@@ -840,7 +885,7 @@ export class SqliteMessageStore implements MessageStore {
   }
 
   private writeSucceeded(): void {
-    if (this.pending.size > 0) return;
+    if (this.pending.size > 0 || this.pendingUpdates.size > 0) return;
     this.failing = false;
     this.droppingReported = false;
   }
@@ -848,7 +893,7 @@ export class SqliteMessageStore implements MessageStore {
   private edge(chatJid: string, which: "oldest" | "newest"): MiawMessage | undefined {
     if (!this.statements) return undefined;
     const row = this.statements[which].get(chatJid);
-    let edge = row ? parse(row.payload) : undefined;
+    let edge = row ? this.withPendingUpdate(parse(row.payload)) : undefined;
     let edgeTimestamp = row ? Number(row.ts) : which === "oldest" ? Infinity : -Infinity;
 
     // Pending messages count as stored after everything in the database.
@@ -861,6 +906,12 @@ export class SqliteMessageStore implements MessageStore {
       }
     }
     return edge;
+  }
+
+  /** A message read from the database, or its pending update. */
+  private withPendingUpdate(message: MiawMessage): MiawMessage {
+    if (this.pendingUpdates.size === 0 || !message.id) return message;
+    return this.pendingUpdates.get(this.keyOf(message.from, message.id)) ?? message;
   }
 
   private keyOf(chatJid: string, id: string): string {
