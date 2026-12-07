@@ -1,0 +1,36 @@
+# HANDOFF — Issue #21: `maxReconnectAttempts: 0` menjadi `Infinity`
+
+Issue: https://github.com/maxchat-id/miaw-core/issues/21
+Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`)
+Branch: `fix/21-reconnect-attempts-zero` dari `origin/fix/bound-message-store`: core (`e577cd2`) + API (`d05621e`), keduanya tanpa upstream.
+
+## 1. Status
+
+Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. Belum ada kode.
+
+## 2. Temuan
+
+- PROD (`prod-jump` → `ssh miaw`, user `max`, `/home/max/miaw/`): core `fix/bound-message-store` `e577cd2`,
+  API `fix/bound-message-store` `d05621e`. Keduanya PR terbuka: core#17 (→ `feat/miaw-maxchat-integration`),
+  api#8 (→ `main`). Host miaw belum tercatat di infra#4 §3.
+- Bug di base PROD `MiawClient.ts:331`; `setRuntimeOptions()` `:8611` sudah menerima `0` → tidak konsisten.
+- API create menerima `maxReconnectAttempts: 0` dan `reconnectDelay: 0`; `clientOptions` dipersist → instance
+  tersimpan dengan `0` berubah perilaku setelah fix (T0).
+
+## 3. Keputusan
+
+- Base = branch PROD, bukan `main` / `feat/miaw-maxchat-integration`.
+- Validasi `reconnectDelay` miaw-api (min 100) masuk #21.
+- `maxReconnectAttempts`: bulat ≥ 0 dipakai (`0` = tidak reconnect), lainnya `Infinity`. Opsi waktu: > 0 dipakai,
+  lainnya default.
+- T0: registry PROD (40) + dev-mis (2) tidak menyimpan opsi reconnect → tidak ada instance yang berubah perilaku.
+
+## 4. Berikutnya
+
+1. T1 test-first (core).
+
+## 5. Catatan
+
+- #19 masih terbuka (T6–T7 di [todo-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/todo-19.md) menunggu #18 merge). Jangan campur kerja #21 ke
+  `fix/19-store-connect-gaps`.
+- Akses PROD read-only: `ssh prod-jump` lalu `ssh miaw` (git di prod-jump lama, tanpa `git -C`).
