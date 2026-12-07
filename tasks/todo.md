@@ -7,10 +7,11 @@
 - [x] T0 PROD (40 instance) + dev-mis (2): tidak ada yang menyimpan `maxReconnectAttempts`/`reconnectDelay`/`autoReconnect`
 
 ## Phase 1 — Implement (tdd)
-- [ ] T1 Core failing test: `0` → tidak reconnect + `disconnected`; nilai invalid → `Infinity`; opsi waktu invalid → default
-- [ ] T2 Core fix konstruktor; full suite + build + lint hijau
-- [ ] T3 API failing test + schema create `reconnectDelay` 100–600000; unit + build hijau
-- [ ] T4 Docs: CHANGELOG (Changed, breaking) + MIGRATION + USAGE; API docs bila perlu
+- [x] T1 Core failing test: `0` → tidak reconnect + `disconnected`; nilai invalid → `Infinity`; opsi waktu invalid → default — `tests/unit/reconnect-options.test.ts` (9 merah dari 34)
+- [x] T2 Core fix: `messageLimit()` untuk attempts, `positiveMs()` untuk opsi waktu, `willReconnectAfter()` tolak `0` dan jadi gerbang `scheduleReconnect` di close; unit 29/546, build + lint hijau
+- [x] T3 API: 3 test merah → schema create `reconnectDelay` 100–600000; unit 36/425, build + lint hijau
+- [x] T4 Docs: core CHANGELOG + MIGRATION + USAGE; API CHANGELOG (prettier docs sudah kotor di base)
+- [ ] Commit core + API (belum di-commit)
 
 ## Phase 2 — Review + ship
 - [ ] T5 pi-review → PR core + PR API (base `fix/bound-message-store`) → QA dev-mis

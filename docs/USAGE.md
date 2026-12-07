@@ -114,8 +114,8 @@ const client = new MiawClient({
 | `sessionPath`          | `string`  | `'./sessions'` | Directory path where session data will be stored    |
 | `debug`                | `boolean` | `false`        | Enable verbose logging                              |
 | `autoReconnect`        | `boolean` | `true`         | Auto-reconnect on connection loss                   |
-| `maxReconnectAttempts` | `number`  | `Infinity`     | Maximum reconnection attempts                       |
-| `reconnectDelay`       | `number`  | `3000`         | Delay between reconnection attempts in milliseconds |
+| `maxReconnectAttempts` | `number`  | `Infinity`     | Maximum reconnection attempts; `0` never reconnects (not even after pairing) |
+| `reconnectDelay`       | `number`  | `3000`         | Delay between reconnection attempts in milliseconds; `0` or less means the default |
 | `stuckStateTimeout`    | `number`  | `30000`        | Timeout for detecting stuck connection state        |
 | `qrGracePeriod`        | `number`  | `30000`        | QR code grace period                                |
 | `qrScanTimeout`        | `number`  | `60000`        | QR code scan timeout                                |
