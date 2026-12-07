@@ -3,7 +3,7 @@
 Issue: https://github.com/maxchat-id/miaw-core/issues/16 (label enhancement, assignee mishbah)
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Review: [plan-review.md](plan-review.md) + [plan-review-1.md](plan-review-1.md) · Sebelumnya: [HANDOFF-15.md](HANDOFF-15.md)
 Branch: `feat/16-sqlite-message-store` (dari `origin/fix/bound-message-store` @ `ac17241`)
-PR: core #18 (← #17 untuk #15), api #9 (← #8). Delivery Desk MC-640 step 3.
+PR: core #18 (← #17 untuk #15), api #9 (← #8). Delivery Desk MC-640 step 5 passed (step 4 skipped).
 
 ## 1. Yang baru dikerjakan (sesi 2026-12-07, ke-20) — cek akhir N1, T15 ditutup
 
@@ -15,6 +15,9 @@ PR: core #18 (← #17 untuk #15), api #9 (← #8). Delivery Desk MC-640 step 3.
 - User konfirmasi: aman di HP (tidak ada putus berulang). Baris N1 plan.md diperbarui.
 - `~/miaw/qa16*` di dev-mis dihapus (5 file, termasuk backup cleanup Mongo). dev-mis **tetap** di branch #16
   (`MESSAGE_STORE=sqlite`); stash WIP `devmis-wip-20261010` dibiarkan di kedua repo.
+- Ringkasan AC dikomentari di issue #16 (`issuecomment-7473232520`) dan PR #18.
+- Delivery Desk MC-640: step 3 → 5 pass (dev-mis). Warning loud `STEPS_SKIPPED` (step 4 Merge, PR belum merge ke staging)
+  belum di-ack; soft `NO_STAGING_BOOKING`. `qa_status` = `awaiting_stamp`, owed `blast_radius`.
 
 ### Sesi ke-19 — cek sementara N1
 
@@ -95,8 +98,9 @@ Perubahan di dev-mis (di luar repo lokal):
 
 ## 5. Next task: penutupan T15 (perlu persetujuan user), lalu T16
 
-1. Ringkas hasil AC sebagai komentar di issue #16 dan PR #18 (tanya user dulu), lalu Delivery Desk MC-640 (Smoke).
-   Step 4 Merge butuh `booking_ref`, dan dev-mis bukan staging-clean, jadi tanya user apakah ini dicatat.
+1. MC-640: tanya user alasan untuk ack `STEPS_SKIPPED` (kirim `acknowledged_warnings` dengan kata-kata user), lalu
+   usulkan `blast_radius` (risiko: storage pesan miaw, semua tenant WA Basic → kandidat high) untuk stamp QA.
+2. Merge PR: setelah #17/#8 merge, ganti base #18 → `feat/miaw-maxchat-integration` dan #9 → `main`.
 
 Lalu T16 (PROD via `maxchat-prod-deploy`, flag off → on, dengan persetujuan lead; verifikasi Node PROD ≥ 22.13).
 
