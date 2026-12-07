@@ -95,6 +95,20 @@ interface MigrationProgress {
   signature: string;
   file: number;
   from?: MessageStoreFilePosition;
+  /** Files found corrupt so far: imported up to the damage, not read again */
+  corrupt?: string[];
+}
+
+/** A memory-store file that is not a valid store: retrying cannot fix it. */
+export class CorruptStoreFileError extends Error {
+  constructor(
+    readonly file: string,
+    message: string,
+    options?: { cause?: unknown }
+  ) {
+    super(`${file} ${message}`, options);
+    this.name = "CorruptStoreFileError";
+  }
 }
 
 export interface MigrationOptions {
@@ -102,6 +116,11 @@ export interface MigrationOptions {
   prepare?: (message: MiawMessage) => MiawMessage;
   /** Called after each committed batch, with the totals of this run */
   onProgress?: (progress: { read: number; imported: number }) => void;
+  /**
+   * Called once for a file that is not a valid store. The messages before
+   * the damage are imported and the file is not read again until it changes.
+   */
+  onCorruptFile?: (error: CorruptStoreFileError) => void;
 }
 
 export interface SqliteMessageStoreOptions {
@@ -558,6 +577,8 @@ export class SqliteMessageStore implements MessageStore {
    * prune does nothing until this is done. Closing the store stops it after
    * the running batch. Calling it while it runs returns the same promise.
    * @returns How many messages were inserted or replaced a placeholder
+   * A file that is not a valid store is imported up to the
+   * damage, passed to `onCorruptFile`, and counted as imported.
    * @throws When a file cannot be read or a batch cannot be written; the
    *   batches before it stay imported
    */
@@ -594,36 +615,60 @@ export class SqliteMessageStore implements MessageStore {
 
       let read = 0;
       let imported = 0;
-      const commit = (batch: MiawMessage[], next: Omit<MigrationProgress, "signature">) => {
-        imported += this.importBatch(statements, batch, { signature: signatureText, ...next });
+      const corrupt = progress.corrupt ?? [];
+      const commit = (batch: MiawMessage[], next: Pick<MigrationProgress, "file" | "from">) => {
+        imported += this.importBatch(statements, batch, {
+          signature: signatureText,
+          ...next,
+          ...(corrupt.length > 0 && { corrupt }),
+        });
         read += batch.length;
         options.onProgress?.({ read, imported });
       };
 
       for (let file = progress.file; file < MIGRATION_FILES.length; file++) {
         if (!signature[MIGRATION_FILES[file]]) continue;
+        const name = MIGRATION_FILES[file];
         let batch: MiawMessage[] = [];
-        const isStoreFile = await readMessageStoreFileAsync(
-          path.join(this.options.dir, MIGRATION_FILES[file]),
-          {
-            onMessage: (value, chatJid, next) => {
-              if (!isOpen() || !value || typeof value !== "object") return;
-              let message = value as MiawMessage;
-              // Stored under the chat it was read from, as the memory store serves it.
-              if (message.from !== chatJid) message = { ...message, from: chatJid };
-              batch.push(options.prepare ? options.prepare(message) : message);
-              if (batch.length >= MIGRATION_BATCH) {
-                commit(batch, { file, from: next });
-                batch = [];
-              }
+        // Thrown by onMessage, so not the file's: a SyntaxError of it is retried.
+        let handlerError: unknown;
+        let damage: CorruptStoreFileError | undefined;
+        try {
+          const isStoreFile = await readMessageStoreFileAsync(
+            path.join(this.options.dir, name),
+            {
+              onMessage: (value, chatJid, next) => {
+                try {
+                  if (!isOpen() || !value || typeof value !== "object") return;
+                  let message = value as MiawMessage;
+                  // Stored under the chat it was read from, as the memory store serves it.
+                  if (message.from !== chatJid) message = { ...message, from: chatJid };
+                  batch.push(options.prepare ? options.prepare(message) : message);
+                  if (batch.length >= MIGRATION_BATCH) {
+                    commit(batch, { file, from: next });
+                    batch = [];
+                  }
+                } catch (error) {
+                  handlerError = error;
+                  throw error;
+                }
+              },
             },
-          },
-          { from: file === progress.file ? progress.from : undefined, stopped: () => !isOpen() }
-        );
+            { from: file === progress.file ? progress.from : undefined, stopped: () => !isOpen() }
+          );
+          if (!isStoreFile) damage = new CorruptStoreFileError(name, "is JSON but not an object of chats");
+        } catch (error) {
+          // An I/O error, or a failure of this import: the next connect retries.
+          if (error === handlerError || !(error instanceof SyntaxError)) throw error;
+          damage = new CorruptStoreFileError(name, `is not valid JSON: ${error.message}`, {
+            cause: error,
+          });
+        }
         if (!isOpen()) return imported;
-        // Like an unreadable file: not marked migrated, so the next connect retries.
-        if (!isStoreFile) {
-          throw new SyntaxError(`${MIGRATION_FILES[file]} is JSON but not an object of chats`);
+        if (damage) {
+          // The messages read before the damage go in with the mark.
+          corrupt.push(name);
+          options.onCorruptFile?.(damage);
         }
         commit(batch, { file: file + 1 });
       }
@@ -631,6 +676,14 @@ export class SqliteMessageStore implements MessageStore {
       this.transaction(() => {
         statements.setMeta.run("migrated_json", signatureText);
         statements.deleteMeta.run("migration_progress");
+        if (corrupt.length > 0) {
+          statements.setMeta.run(
+            "migration_failed",
+            JSON.stringify({ signature: signatureText, files: corrupt })
+          );
+        } else {
+          statements.deleteMeta.run("migration_failed");
+        }
       });
       // The cache holds what was imported last, not the newest messages.
       this.cache.clear();

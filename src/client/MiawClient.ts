@@ -401,6 +401,12 @@ export class MiawClient extends EventEmitter {
             `[message-store] Migrating messages.json of ${instanceId}: ${read} read, ${imported} imported`
           );
         },
+        onCorruptFile: (error) => {
+          this.logger.error(
+            `[message-store] ${error.file} of ${instanceId} is corrupt: imported the messages before the damage; it is not read again until it changes:`,
+            error
+          );
+        },
       });
       if (imported > 0) {
         this.logger.info(`[message-store] Migrated ${imported} messages of ${instanceId} to sqlite`);

@@ -3,7 +3,7 @@
  * against the database rather than its cache, keep `chat_counts` in step,
  * and keep failed writes until the database can be written again.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -14,6 +14,7 @@ import {
   MessageStoreUnavailableError,
 } from "../../src/utils/message-store.js";
 import {
+  CorruptStoreFileError,
   isSqliteSupported,
   MIGRATION_BATCH,
   runningMigrations,
@@ -423,14 +424,114 @@ describe("SqliteMessageStore", () => {
       expect(progress).not.toHaveBeenCalled();
     });
 
-    it("rejects a file that is JSON but not an object of chats, and retries it later", async () => {
+    /** A store file cut off inside message `cutAt`: the messages before it are whole. */
+    function writeTruncatedFile(name: string, messages: MiawMessage[], cutAt: string): void {
+      mkdirSync(dir, { recursive: true });
+      const text = JSON.stringify({ [CHAT_A]: messages });
+      writeFileSync(join(dir, name), text.slice(0, text.indexOf(`"${cutAt}"`)));
+    }
+
+    function migratedMeta(store: SqliteMessageStore, key: string): unknown {
+      return dbOf(store).prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value;
+    }
+
+    it("marks a file that is JSON but not an object of chats, and imports it once it changes", async () => {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "messages.json"), "[]");
       let store = open();
+      const corrupt = jest.fn();
 
-      await expect(store.migrate()).rejects.toThrow("messages.json is JSON but not an object of chats");
+      expect(await store.migrate({ onCorruptFile: corrupt })).toBe(0);
+      expect(corrupt).toHaveBeenCalledTimes(1);
+      expect(corrupt.mock.calls[0][0]).toBeInstanceOf(CorruptStoreFileError);
+      expect((corrupt.mock.calls[0][0] as Error).message).toContain(
+        "messages.json is JSON but not an object of chats"
+      );
 
       writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      store = reopen(store);
+      expect(await store.migrate()).toBe(1);
+      expect(migratedMeta(store, "migration_failed")).toBeUndefined();
+    });
+
+    it.each([
+      ["inside the first batch", 10, "m7", 7],
+      ["past the first batch", MIGRATION_BATCH + 20, `m${MIGRATION_BATCH + 10}`, MIGRATION_BATCH + 10],
+    ])("imports what a file cut off %s holds, then never reads it again", async (_, count, cutAt, whole) => {
+      writeTruncatedFile("messages.json", many(count), cutAt);
+      let store = open();
+      const corrupt = jest.fn();
+
+      expect(await store.migrate({ onCorruptFile: corrupt })).toBe(whole);
+      expect(store.stats().messages).toBe(whole);
+      expect(corrupt).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(migratedMeta(store, "migration_failed") as string).files).toEqual([
+        "messages.json",
+      ]);
+
+      store = reopen(store);
+      const progress = jest.fn();
+      expect(await store.migrate({ onProgress: progress, onCorruptFile: corrupt })).toBe(0);
+      expect(progress).not.toHaveBeenCalled();
+      expect(corrupt).toHaveBeenCalledTimes(1);
+    });
+
+    it("still imports the untrimmed copy after a corrupt messages.json", async () => {
+      writeTruncatedFile("messages.json", many(5), "m3");
+      writeStoreFile("messages.json.untrimmed", { [CHAT_B]: [message("b1", { from: CHAT_B })] });
+      const store = open();
+
+      expect(await store.migrate({ onCorruptFile: () => {} })).toBe(4);
+      expect(store.get(CHAT_B, "b1")?.id).toBe("b1");
+    });
+
+    it("imports a corrupt file again once it is replaced, without duplicates", async () => {
+      writeTruncatedFile("messages.json", many(5), "m3");
+      let store = open();
+      await store.migrate({ onCorruptFile: () => {} });
+
+      writeStoreFile("messages.json", { [CHAT_A]: many(5) });
+      utimesSync(join(dir, "messages.json"), new Date(), new Date(Date.now() + 5000));
+      store = reopen(store);
+      expect(await store.migrate()).toBe(2);
+      expect(store.stats()).toEqual({ chats: 1, messages: 5 });
+    });
+
+    it("retries, rather than marks, a SyntaxError that is not the file's", async () => {
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      let store = open();
+      const corrupt = jest.fn();
+
+      await expect(
+        store.migrate({
+          prepare: () => {
+            throw new SyntaxError("bad prepare");
+          },
+          onCorruptFile: corrupt,
+        })
+      ).rejects.toThrow("bad prepare");
+      dbOf(store).prepare("INSERT INTO meta (key, value) VALUES ('migration_progress', '{bad')").run();
+      await expect(store.migrate({ onCorruptFile: corrupt })).rejects.toThrow(SyntaxError);
+      expect(corrupt).not.toHaveBeenCalled();
+      expect(migratedMeta(store, "migrated_json")).toBeUndefined();
+
+      dbOf(store).prepare("DELETE FROM meta WHERE key = 'migration_progress'").run();
+      store = reopen(store);
+      expect(await store.migrate()).toBe(1);
+    });
+
+    it("retries a file it cannot read", async () => {
+      writeStoreFile("messages.json", { [CHAT_A]: [message("m1")] });
+      chmodSync(join(dir, "messages.json"), 0o000);
+      let store = open();
+      const corrupt = jest.fn();
+
+      try {
+        await expect(store.migrate({ onCorruptFile: corrupt })).rejects.toThrow(/EACCES/);
+      } finally {
+        chmodSync(join(dir, "messages.json"), 0o644);
+      }
+      expect(corrupt).not.toHaveBeenCalled();
       store = reopen(store);
       expect(await store.migrate()).toBe(1);
     });
