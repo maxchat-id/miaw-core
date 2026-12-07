@@ -1,8 +1,10 @@
 # HANDOFF — Issue #21: `maxReconnectAttempts: 0` menjadi `Infinity`
 
+> **Diarsipkan 2026-12-07** (trio aktif pindah ke #24, branch `fix/24-pairing-code-timing`). #21 belum tutup: retarget + merge menunggu core#17 / api#8.
+
 Issue: https://github.com/maxchat-id/miaw-core/issues/21 · PR: https://github.com/maxchat-id/miaw-core/pull/23 + https://github.com/maxchat-id/miaw-api/pull/10
 Delivery Desk: https://delivery.maxchat.dev/features/MC-643
-Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`)
+Plan: [plan-21.md](plan-21.md) · Todo: [todo-21.md](todo-21.md) · Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`)
 Branch: `fix/21-reconnect-attempts-zero` di core dan API, dari `origin/fix/bound-message-store` (core `e577cd2`, API `d05621e`), sudah di-push.
 
 ## 1. Status (sesi 2026-12-07 selesai)

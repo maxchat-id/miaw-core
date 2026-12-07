@@ -1,6 +1,6 @@
 # Plan — Issue #21: `maxReconnectAttempts: 0` menjadi `Infinity`
 
-Issue: https://github.com/maxchat-id/miaw-core/issues/21 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
+Issue: https://github.com/maxchat-id/miaw-core/issues/21 · Todo: [todo-21.md](todo-21.md) · Handoff: [HANDOFF-21.md](HANDOFF-21.md)
 Asal: temuan R3 saat cross-check #19. Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`).
 
 Status: **coding selesai** 2026-12-07. T0–T5 + QA dev-mis PASS; PR core #23 + API maxchat-id/miaw-api#10
