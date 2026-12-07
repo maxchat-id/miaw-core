@@ -1,12 +1,12 @@
 # HANDOFF — Issue #21: `maxReconnectAttempts: 0` menjadi `Infinity`
 
-Issue: https://github.com/maxchat-id/miaw-core/issues/21
+Issue: https://github.com/maxchat-id/miaw-core/issues/21 · PR: https://github.com/maxchat-id/miaw-core/pull/23 + https://github.com/maxchat-id/miaw-api/pull/10
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`)
 Branch: `fix/21-reconnect-attempts-zero` dari `origin/fix/bound-message-store`: core (`e577cd2`) + API (`d05621e`), keduanya tanpa upstream.
 
 ## 1. Status
 
-Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. Berikutnya PR.
+Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. PR core #23 + API #10 dibuka (stack di atas core#17 / api#8).
 
 ## 2. Temuan
 
@@ -28,7 +28,8 @@ Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibua
 ## 4. Berikutnya
 
 1. Ulang `pi-review` bila limit Codex pulih (opsional).
-2. PR core + API (base `fix/bound-message-store`), QA dev-mis.
+2. QA dev-mis (core + API branch #21; `pnpm install` sebelum restart API).
+3. Retarget #23 / api#10 setelah #17 / api#8 merge.
 
 `0` juga melewatkan restart pasca-pairing (515), sama seperti `autoReconnect: false`; dicatat di CHANGELOG/MIGRATION.
 
