@@ -15,4 +15,5 @@
 
 ## Phase 2 — Review + ship
 - [x] T5 review: pi-review gagal (limit Codex) → tanpa outside coverage; in-host reviewer 3 temuan (P2×2, P3) valid → diperbaiki (`2aa1970`, `242a32c`) · PR core #23 + API maxchat-id/miaw-api#10 (base `fix/bound-message-store`, 2026-12-07)
-- [ ] QA dev-mis
+- [x] QA dev-mis PASS 2026-12-07 (salinan terisolasi :3011, :3001 tidak disentuh) — komentar issue #21 7481137762
+- [ ] Retarget #23 / api#10 setelah #17 / api#8 merge

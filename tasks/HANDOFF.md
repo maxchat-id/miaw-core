@@ -6,7 +6,7 @@ Branch: `fix/21-reconnect-attempts-zero` dari `origin/fix/bound-message-store`: 
 
 ## 1. Status
 
-Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. PR core #23 + API #10 dibuka (stack di atas core#17 / api#8).
+Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibuat. T1–T4 selesai. T5: pi-review gagal (limit Codex, tanpa outside coverage); in-host reviewer 3 temuan → diperbaiki. PR core #23 + API #10 dibuka (stack di atas core#17 / api#8). QA dev-mis PASS (komentar #21 7481137762).
 
 ## 2. Temuan
 
@@ -28,8 +28,7 @@ Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibua
 ## 4. Berikutnya
 
 1. Ulang `pi-review` bila limit Codex pulih (opsional).
-2. QA dev-mis (core + API branch #21; `pnpm install` sebelum restart API).
-3. Retarget #23 / api#10 setelah #17 / api#8 merge.
+2. Retarget #23 / api#10 setelah #17 / api#8 merge.
 
 `0` juga melewatkan restart pasca-pairing (515), sama seperti `autoReconnect: false`; dicatat di CHANGELOG/MIGRATION.
 
@@ -37,4 +36,6 @@ Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibua
 
 - #19 masih terbuka (T6–T7 di [todo-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/todo-19.md) menunggu #18 merge). Jangan campur kerja #21 ke
   `fix/19-store-connect-gaps`.
+- QA dev-mis memakai salinan worktree di port :3011 karena dev-mis :3001 menjalankan stack sqlite #16/#19;
+  checkout base PROD di sana akan menurunkan store.
 - Akses PROD read-only: `ssh prod-jump` lalu `ssh miaw` (git di prod-jump lama, tanpa `git -C`).
