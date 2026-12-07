@@ -12,4 +12,4 @@
 ## Phase 2 — Review + QA + ship
 - [x] T4 Review: pi-review gagal (limit Codex), self-review tanpa outside coverage, 2026-12-07
 - [x] T5 QA dev-mis :3011 PASS (kode → 515 → connected, A4 terbukti); perangkat QA logout, 2026-12-07
-- [ ] T6 PR ke `fix/bound-message-store`
+- [x] T6 PR #25 ke `fix/bound-message-store`, komentar QA di #24, catatan umur kode di USAGE, 2026-12-07

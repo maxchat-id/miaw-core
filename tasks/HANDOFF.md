@@ -2,12 +2,12 @@
 
 Issue: https://github.com/maxchat-id/miaw-core/issues/24
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-21.md](https://github.com/maxchat-id/miaw-core/blob/fix/21-reconnect-attempts-zero/tasks/HANDOFF-21.md) (branch `fix/21-reconnect-attempts-zero`)
-Branch: `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e577cd2`), tanpa upstream, belum di-push.
+Branch: `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e577cd2`), di-push ke `origin`.
 
 ## 1. Status
 
-2026-12-07: T1–T5 selesai. Commit `3067bb8` (fix) di branch lokal, **belum di-push**. Sisa T6 (push + PR), menunggu
-perintah user.
+2026-12-07: **T1–T6 selesai.** PR https://github.com/maxchat-id/miaw-core/pull/25 (base `fix/bound-message-store`,
+retarget setelah #17 merge). QA: https://github.com/maxchat-id/miaw-core/issues/24#issuecomment-7483500107.
 
 | Langkah | Hasil |
 |---|---|
@@ -16,6 +16,7 @@ perintah user.
 | T3 | CHANGELOG [Unreleased] Fixed + paragraf di `docs/USAGE.md` §Pairing Code |
 | T4 | pi-review gagal (limit Codex). Self-review tanpa outside coverage, lihat §2 |
 | T5 | QA dev-mis :3011 PASS, lihat §2 |
+| T6 | PR #25, komentar QA di #24, umur kode dicatat di `docs/USAGE.md` (`db6c602`) |
 
 ## 2. Temuan
 
@@ -42,9 +43,8 @@ perintah user.
 
 ## 4. Berikutnya
 
-1. T6: push `fix/24-pairing-code-timing`, PR ke `fix/bound-message-store` (tunggu perintah user).
-2. Opsional: komentar QA di issue #24 (format seperti #21), Delivery Desk bila diminta.
-3. Opsional: catat di `docs/USAGE.md` bahwa kode harus dimasukkan dalam ~2,5 menit.
+1. Tunggu review PR #25; retarget setelah #17 merge.
+2. Delivery Desk bila diminta (belum ada task untuk #24).
 
 ## 5. Catatan
 
