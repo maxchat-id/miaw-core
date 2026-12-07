@@ -17,5 +17,5 @@
 - [x] T5 review: pi-review gagal (limit Codex) → tanpa outside coverage; in-host reviewer 3 temuan (P2×2, P3) valid → diperbaiki (`2aa1970`, `242a32c`) · PR core #23 + API maxchat-id/miaw-api#10 (base `fix/bound-message-store`, 2026-12-07)
 - [x] QA dev-mis PASS 2026-12-07 (salinan terisolasi :3011, :3001 tidak disentuh) — komentar issue #21 7481137762
 - [x] QA lanjutan PASS (515 + `0`, `connect()` gagal + `0`, sesi terdaftar tanpa batas) dengan pairing QR nyata — komentar 7481484003
-- [ ] Issue terpisah: pairing code diminta sebelum WebSocket terbuka (belum dibuat, tunggu user)
+- [x] Issue terpisah pairing code → #24 (repro 3/3 tanpa proxy, 2026-12-07)
 - [ ] Retarget #23 / api#10 setelah #17 / api#8 merge

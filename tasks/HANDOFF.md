@@ -39,5 +39,5 @@ Trio dibuat 2026-12-07. A1–A4 dikonfirmasi. T0 bersih. Branch core + API dibua
 - QA dev-mis memakai salinan worktree di port :3011 karena dev-mis :3001 menjalankan stack sqlite #16/#19;
   checkout base PROD di sana akan menurunkan store.
 - Temuan QA di luar #21: pairing code diminta ~35 ms setelah socket dibuat, sebelum WebSocket terbuka → gagal,
-  `creds.me` terlanjur diisi → login 401 `loggedOut`. Belum ada issue.
+  `creds.me` terlanjur diisi → login 401 `loggedOut`. Repro 3/3 tanpa proxy → issue #24.
 - Akses PROD read-only: `ssh prod-jump` lalu `ssh miaw` (git di prod-jump lama, tanpa `git -C`).
