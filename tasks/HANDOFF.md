@@ -6,8 +6,9 @@ Branch: `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e57
 
 ## 1. Status
 
-2026-12-07: **T1–T6 selesai.** PR https://github.com/maxchat-id/miaw-core/pull/25 (base `fix/bound-message-store`,
-retarget setelah #17 merge). QA: https://github.com/maxchat-id/miaw-core/issues/24#issuecomment-7483500107.
+2026-12-07: **T1–T7 selesai.** PR https://github.com/maxchat-id/miaw-core/pull/25 + pendamping
+https://github.com/maxchat-id/miaw-api/pull/11 (keduanya base `fix/bound-message-store`, retarget setelah #17 merge).
+QA: issue #24 komentar 7483500107 (timing) dan 7484607250 (kode kedaluwarsa).
 
 | Langkah | Hasil |
 |---|---|
@@ -17,6 +18,7 @@ retarget setelah #17 merge). QA: https://github.com/maxchat-id/miaw-core/issues/
 | T4 | pi-review gagal (limit Codex). Self-review tanpa outside coverage, lihat §2 |
 | T5 | QA dev-mis :3011 PASS, lihat §2 |
 | T6 | PR #25, komentar QA di #24, umur kode dicatat di `docs/USAGE.md` (`db6c602`) |
+| T7 | Kode kedaluwarsa → `disconnected` tanpa reconnect/`loggedOut` palsu, creds dibuang (`10b4a3a`); api#11 `9d9cbd3` kosongkan `lastPairingCode` saat `disconnected`. Core 525/525, API 422/422. QA PASS |
 
 ## 2. Temuan
 
@@ -39,12 +41,20 @@ retarget setelah #17 merge). QA: https://github.com/maxchat-id/miaw-core/issues/
 
 ## 3. Keputusan
 
+- T7 masuk #24, opsi 2 (berhenti bersih; kode baru hanya lewat `connect()`), karena tiap permintaan kode memberi
+  notifikasi ke HP. A2 gugur: ada PR pendamping miaw-api #11.
+- Umur kode dari QA: ~40 s berhasil, ~1 m 46 s ditolak. Docs: "about a minute".
+- Catatan untuk tim dashboard: halaman pairing code jangan polling `connect` (`connectIfIdle` connect ulang saat
+  `disconnected` → kode baru tiap poll). Connect hanya lewat tombol "Minta kode baru".
+
 - A1–A4 disetujui tanpa perubahan. Detail implementasi di plan.md §Decisions log.
 
 ## 4. Berikutnya
 
-1. Tunggu review PR #25; retarget setelah #17 merge.
+1. Tunggu review PR core#25 + api#11; retarget keduanya setelah #17 merge. Merge core dulu.
 2. Delivery Desk bila diminta (belum ada task untuk #24).
+3. Di luar scope, belum ada issue: `lastQr` juga basi setelah `disconnected`; `connect()` saat `qr_required` tidak
+   menutup socket lama.
 
 ## 5. Catatan
 

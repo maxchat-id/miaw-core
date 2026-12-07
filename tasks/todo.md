@@ -19,4 +19,4 @@
 - [x] Docs USAGE + CHANGELOG (ganti klaim "2.5 minutes")
 - [x] miaw-api `fix/24-pairing-code-expiry` `9d9cbd3`: kosongkan `lastPairingCode` saat `disconnected`; 422/422
 - [x] QA dev-mis PASS: kode kedaluwarsa 21:06:08 → `disconnected` (timedOut), tanpa reconnect/`loggedOut`, GET 404, session kosong; kode kedua (dimasukkan ~40 s) → 515 → `connected`; perangkat logout
-- [ ] Push core, PR api, update PR #25 + komentar #24
+- [x] Push core, PR api#11, update PR #25, komentar #24 (7484607250)
