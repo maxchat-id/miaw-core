@@ -18,4 +18,7 @@
 - [x] QA dev-mis PASS 2026-12-07 (salinan terisolasi :3011, :3001 tidak disentuh) — komentar issue #21 7481137762
 - [x] QA lanjutan PASS (515 + `0`, `connect()` gagal + `0`, sesi terdaftar tanpa batas) dengan pairing QR nyata — komentar 7481484003
 - [x] Issue terpisah pairing code → #24 (repro 3/3 tanpa proxy, 2026-12-07)
+- [x] Delivery Desk MC-643 (step 3 Build), link di issue #21 + PR #23 + api#10
 - [ ] Retarget #23 / api#10 setelah #17 / api#8 merge
+- [ ] (opsional) ulang pi-review bila limit Codex pulih
+- [ ] Setelah merge: MC-643 step 4; tutup #21 manual setelah sampai `main`

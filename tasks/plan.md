@@ -3,7 +3,8 @@
 Issue: https://github.com/maxchat-id/miaw-core/issues/21 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
 Asal: temuan R3 saat cross-check #19. Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`).
 
-Status: A1–A4 dikonfirmasi user 2026-12-07; T0 bersih. Tier: Light
+Status: **coding selesai** 2026-12-07. T0–T5 + QA dev-mis PASS; PR core #23 + API maxchat-id/miaw-api#10
+terbuka, menunggu core#17 / api#8 merge. Delivery Desk MC-643. Tier: Light
 (default opsi + validasi schema API + test + docs). Root cause: jelas dari baca kode.
 
 ## Yang jalan di PROD (dicek 2026-12-07, `prod-jump` → `ssh miaw`, read-only)
@@ -78,3 +79,10 @@ saat ini lolos (`-1 || 3000` → `-1`).
 - 2026-12-07 A2–A3 disetujui user.
 - 2026-12-07 T0: registry `sessions/instances.json` PROD (40 instance) dan dev-mis (2) tidak menyimpan
   `maxReconnectAttempts`, `reconnectDelay`, atau `autoReconnect` → fix tidak mengubah perilaku instance yang ada.
+- 2026-12-07 `0` juga melewatkan restart 515 pasca-pairing (setara `autoReconnect: false`); opsi pengecualian 515
+  ditolak agar arti `0` sederhana. QA: kredensial tersimpan, satu `connect()` manual menuntaskan login.
+- 2026-12-07 `willReconnectAfter()` jadi gerbang `scheduleReconnect()` di close dan di catch `connect()` (temuan
+  review P2), agar `0` tidak memancarkan error palsu "Max reconnection attempts reached".
+- 2026-12-07 Review: pi-review gagal (limit Codex) → tanpa outside coverage; reviewer in-host dipakai sebagai cek tambahan.
+- 2026-12-07 QA di worktree terisolasi :3011, bukan :3001 (stack sqlite #16/#19 di dev-mis; base PROD menurunkan store).
+- 2026-12-07 Bug pairing code dipisah ke issue #24 (di luar scope #21).
