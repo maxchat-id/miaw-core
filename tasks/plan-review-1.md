@@ -1,22 +1,22 @@
 # Eng review — Issue #16 plan (bagian 1: Section 1–4, ledger R1–R7)
 
-Lanjutan & report: [plan-review.md](plan-review.md). Target: [plan.md](plan.md).
+Lanjutan & report: [plan-review.md](plan-review.md). Target: [plan-16.md](plan-16.md).
 
 ## Scope Challenge findings
 
-1. [INFORMATIONAL] (confidence: 8/10) plan.md Gate #2 — `node:sqlite` di lini Node 22 berstatus
+1. [INFORMATIONAL] (confidence: 8/10) plan-16.md Gate #2 — `node:sqlite` di lini Node 22 berstatus
    "Active development" (Node 26: 1.2 RC); opsi busy `timeout` baru sejak 22.16; tidak ada helper
    transaksi. dev-mis v22.21.0 memenuhi. Reviewer: Claude (WebSearch). Disposisi: dicatat; tidak
    mengubah keputusan driver (user sudah memutuskan), risiko ditangani oleh flag default `memory`.
 
 ## Section 1 — Architecture findings
 
-1. [CRITICAL] (confidence: 8/10) plan.md:166-167 — "impor **union** … dalam satu transaksi, reader yield
+1. [CRITICAL] (confidence: 8/10) plan-16.md:166-167 — "impor **union** … dalam satu transaksi, reader yield
    tiap chunk (`setImmediate`)". `node:sqlite` = satu koneksi per DB; selama yield, tulisan lain ke
    koneksi yang sama (prune timer, `clearSession`→`destroy`, `dispose`) masuk/menutup transaksi migrasi
    yang masih terbuka. Kode sekarang memuat store sebelum socket dibuat (`MiawClient.ts:415` load,
    `:438` `makeWASocket`), jadi upsert live belum ada — tapi invarian itu tidak tertulis. → R1.
-2. [CRITICAL] (confidence: 8/10) plan.md Remediasi 4/Temuan 4 — `put` ke DB bisa gagal (disk penuh
+2. [CRITICAL] (confidence: 8/10) plan-16.md Remediasi 4/Temuan 4 — `put` ke DB bisa gagal (disk penuh
    `SQLITE_FULL`, file korup setelah open). Plan tidak menyebut perilakunya; di jalur upsert
    (`MiawClient.ts:961` `storeMessage` → `isNew` → `emit("message")`) exception = pesan hilang dari
    event `message` untuk bot. → R2.
@@ -31,7 +31,7 @@ Lanjutan & report: [plan-review.md](plan-review.md). Target: [plan.md](plan.md).
 ## Decision ledger
 
 ### R1: Migrasi — batas transaksi dan siapa boleh menulis selama migrasi
-Finding: Section 1 #1, CRITICAL, 8/10, plan.md:166-167, MiawClient.ts:415/438, reviewer Claude
+Finding: Section 1 #1, CRITICAL, 8/10, plan-16.md:166-167, MiawClient.ts:415/438, reviewer Claude
 Plan baseline: Remediasi 7 — satu transaksi untuk seluruh union, yield tiap chunk (belum disetujui sebagai mekanisme; disetujui implisit sebagai remediasi pi)
 Runtime evidence: load store sebelum `makeWASocket` (static read); `node:sqlite` tanpa helper transaksi, satu koneksi (WebSearch, docs)
 Comparison grid:
@@ -71,7 +71,7 @@ Accepted scope: migrasi union dengan transaksi per 5000 pesan + `meta.migration_
 History: —
 
 ### R2: Perilaku saat tulis ke DB gagal (disk penuh, I/O error)
-Finding: Section 1 #2, CRITICAL, 8/10, plan.md Temuan 4 + MiawClient.ts:961, reviewer Claude
+Finding: Section 1 #2, CRITICAL, 8/10, plan-16.md Temuan 4 + MiawClient.ts:961, reviewer Claude
 Plan baseline: tidak diatur (original proposal: `put` ke DB, hasil dari `changes()`)
 Runtime evidence: jalur upsert sinkron `storeMessage` → `isNew` → `emit("message")` (static read); perilaku `node:sqlite` saat `SQLITE_FULL` = throw (unknown sampai dites)
 Comparison grid:
@@ -160,7 +160,7 @@ History: —
    Older (#6) elemen terakhir bisa pesan lama → archive/markRead/clear memakai "last message" yang
    salah (bug yang sudah ada). Plan T3 menulis `newest(chat)` "(ts, lalu rowid)" tanpa menyebut
    bahwa ini mengubah perilaku, dan untuk mode memory tidak ditentukan. → R4.
-2. [INFORMATIONAL] (confidence: 7/10) plan.md `setMessageRetentionDays(n)` — validasi tidak disebut.
+2. [INFORMATIONAL] (confidence: 7/10) plan-16.md `setMessageRetentionDays(n)` — validasi tidak disebut.
    Bagian wajib dari kontrak yang sudah disetujui (retensi bisa diatur, `0` = off): setter core
    menolak non-integer/negatif (`{success:false}`), schema API `integer ≥ 0`. Required proof, bukan
    pilihan baru.
@@ -269,7 +269,7 @@ Tests made obsolete: tidak ada (akses field privat di 3 file dimigrasi, bukan di
 
 ### R5: Kontrak regresi untuk refactor #15 → `MemoryMessageStore`
 Finding: Section 3 REGRESSION RULE, CRITICAL, 9/10, D1 (susunan A) memindahkan logika `MiawClient.ts:4103-4250` + loader `:4676-4790`, reviewer Claude
-Plan baseline: Test strategy plan.md "Regresi: suite #15 tetap hijau dengan `MESSAGE_STORE=memory`" + Remediasi 13 (migrasi akses field privat) — belum disetujui sebagai kontrak eksplisit
+Plan baseline: Test strategy plan-16.md "Regresi: suite #15 tetap hijau dengan `MESSAGE_STORE=memory`" + Remediasi 13 (migrasi akses field privat) — belum disetujui sebagai kontrak eksplisit
 Runtime evidence: 7 suite terkait, 155 `it(` (grep); akses field privat di message-store.test.ts:122-124, persistence:84,342-343, limits:110-115
 Comparison grid:
 | Choice | Current | A | B |
@@ -309,14 +309,14 @@ History: —
 
 ## Section 4 — Performance findings
 
-1. [CRITICAL] (confidence: 8/10) plan.md Desain "**Memori:** `cache_size` negatif … `mmap_size=0`" —
+1. [CRITICAL] (confidence: 8/10) plan-16.md Desain "**Memori:** `cache_size` negatif … `mmap_size=0`" —
    pragma `synchronous` tidak disebut; default SQLite `FULL` = fsync per commit. `DatabaseSync`
    berjalan di thread utama, jadi setiap insert pesan live memblokir event loop seluruh proses
    (N instance) selama fsync (ms per pesan; skala: grup ramai puluhan pesan/detik). → R6.
 2. [INFORMATIONAL] (confidence: 8/10) miaw-api `src/routes/session.ts:334` `const countsMap =
    client.getMessageCounts();` per request; plan `counts()` = SQL `GROUP BY` atas seluruh tabel
    (90 hari, ±ratusan ribu–jutaan baris; ukuran nyata unknown) → scan sinkron ratusan ms per request. → R7.
-3. [INFORMATIONAL] (confidence: 7/10) plan.md Retensi `DELETE … WHERE rowid IN (SELECT rowid … WHERE ts < ? LIMIT 5000)`
+3. [INFORMATIONAL] (confidence: 7/10) plan-16.md Retensi `DELETE … WHERE rowid IN (SELECT rowid … WHERE ts < ? LIMIT 5000)`
    — index yang direncanakan `(chat_jid, ts, seq)` dan `(id)` tidak melayani filter `ts` global;
    pesan lama dari migrasi/history sync punya `seq` tinggi, jadi tiap chunk bisa memindai tabel.
    Koreksi faktual tanpa perubahan perilaku: tambah index `(ts)`. Diterapkan ke plan sebagai bagian
@@ -326,7 +326,7 @@ History: —
    dengan soak T11 (RSS), angka N di PROD unknown.
 
 ### R6: Pragma durabilitas `synchronous`
-Finding: Section 4 #1, CRITICAL, 8/10, plan.md Desain baris Memori, reviewer Claude
+Finding: Section 4 #1, CRITICAL, 8/10, plan-16.md Desain baris Memori, reviewer Claude
 Plan baseline: tidak diatur (default SQLite `FULL`)
 Runtime evidence: `DatabaseSync` sinkron di thread utama (docs Node); WAL+NORMAL hanya fsync saat checkpoint (sqlite.org/wal.html)
 Comparison grid:

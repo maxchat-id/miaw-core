@@ -4,7 +4,7 @@ Issue: https://github.com/maxchat-id/miaw-core/issues/15 (assignee: mishbah, sta
 Plan: [plan-15.md](plan-15.md) · Todo: [todo-15.md](todo-15.md)
 
 > **Diarsipkan 2026-12-04.** User: issue ini sudah dikerjakan. Lanjutan: #16 (SQLite) di
-> [HANDOFF.md](HANDOFF.md). Todo di bawah tidak dilacak lagi di sini.
+> [HANDOFF-16.md](HANDOFF-16.md). Todo di bawah tidak dilacak lagi di sini.
 
 ## Situasi (2026-12-04)
 

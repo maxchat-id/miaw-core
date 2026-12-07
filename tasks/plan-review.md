@@ -1,8 +1,8 @@
 # Eng review — Issue #16 plan
 
-Target: [plan.md](plan.md) (sha256 prefix `05cad54ea205b58e` saat review dimulai, HEAD `1760e07`).
-Pemisahan dari plan.md karena batas 500 baris markdown. Accepted changes masuk plan.md; ledger di sini.
-Outside voice awal: pi-review (openai-codex), remediasi di plan.md "Remediasi T4".
+Target: [plan-16.md](plan-16.md) (sha256 prefix `05cad54ea205b58e` saat review dimulai, HEAD `1760e07`).
+Pemisahan dari plan-16.md karena batas 500 baris markdown. Accepted changes masuk plan-16.md; ledger di sini.
+Outside voice awal: pi-review (openai-codex), remediasi di plan-16.md "Remediasi T4".
 
 ## Scope record
 
@@ -265,10 +265,10 @@ unverified=1
 REALITY: premise-table pass 6/7 terverifikasi, PROD Node unverified (dicek sebelum T16) package.json:61
 REALITY: already-done pass `git log origin/main --since=2026-11-01 --grep sqlite --grep 'message store'` kosong src/client/MiawClient.ts:438
 REALITY: surface-check pass PATCH `/instances/:id` ada, CLI `--limit` ada; env `MESSAGE_STORE`/`MESSAGE_RETENTION_DAYS` baru (dibuat di T7/T10) src/cli/commands/get.ts:346
-REALITY: binding-decisions finding body issue #16 masih menyebut blob proto, rename `.migrated`, hapus DB saat `DELETE /instances/:id`; semuanya ditimpa Decisions log → sinkronkan di T13; todo T9 juga masih "rename `.migrated`" tasks/todo.md:17
-REALITY: numbers pass batas 500/10.000 [measured: src/types/index.ts:81,88]; ±75–100 MB/hari [estimated: tasks/plan.md:260]; file ±150 MB [estimated: AC teknis 4 issue #16, tasks/todo.md:22]; jumlah `it` suite #15 [measured: sesi eng review] tasks/plan-review-1.md:233
-REALITY: deferred-asks finding issue In-scope "hapus messages.db saat hapus instance" & AC teknis 4/6 (rename, DELETE) tidak dikerjakan — alasan Remediasi 11 dan 7 (sesi dipertahankan; file asli untuk rollback); AC diperbarui di T13 tasks/plan.md:191
-REALITY: pr-count pass tanpa `.gstack/ship-policy.json` → default; plan = 2 PR (core, api; repo berbeda) tanpa tambahan tasks/todo.md:27
+REALITY: binding-decisions finding body issue #16 masih menyebut blob proto, rename `.migrated`, hapus DB saat `DELETE /instances/:id`; semuanya ditimpa Decisions log → sinkronkan di T13; todo T9 juga masih "rename `.migrated`" tasks/todo-16.md:17
+REALITY: numbers pass batas 500/10.000 [measured: src/types/index.ts:81,88]; ±75–100 MB/hari [estimated: tasks/plan-16.md:260]; file ±150 MB [estimated: AC teknis 4 issue #16, tasks/todo-16.md:22]; jumlah `it` suite #15 [measured: sesi eng review] tasks/plan-review-1.md:233
+REALITY: deferred-asks finding issue In-scope "hapus messages.db saat hapus instance" & AC teknis 4/6 (rename, DELETE) tidak dikerjakan — alasan Remediasi 11 dan 7 (sesi dipertahankan; file asli untuk rollback); AC diperbarui di T13 tasks/plan-16.md:191
+REALITY: pr-count pass tanpa `.gstack/ship-policy.json` → default; plan = 2 PR (core, api; repo berbeda) tanpa tambahan tasks/todo-16.md:27
 
 ## NOT in scope
 
@@ -417,6 +417,6 @@ Tidak ada.
 | Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
-**OUTSIDE COVERAGE:** pi (outside_provider pi-codex), phase plan-review, completed, commit `1760e07`; pass 1 (pi-review sebelum eng review) diremediasi di plan.md "Remediasi T4", tidak tercatat di log.
+**OUTSIDE COVERAGE:** pi (outside_provider pi-codex), phase plan-review, completed, commit `1760e07`; pass 1 (pi-review sebelum eng review) diremediasi di plan-16.md "Remediasi T4", tidak tercatat di log.
 **VERDICT:** Eng Review ISSUES OPEN = 31 temuan terpetakan ke Implementation Tasks T1–T9, semua keputusan approved (R1–R11); eng review required (status log bukan `clean`).
 NO UNRESOLVED DECISIONS
