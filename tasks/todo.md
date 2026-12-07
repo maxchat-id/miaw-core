@@ -10,5 +10,5 @@
 - [x] CP1 Full suite core hijau + build + lint (32/629); miaw-api `vitest test/unit/routes` hijau (20 file / 212, dist core baru terpakai)
 
 ## Phase 2 — Review + ship
-- [ ] T4 Review (pi-review / code-review) → remediasi
+- [x] T4 Review (pi-review, unified) → 3 temuan (P1, P2×2) semua valid → diperbaiki di `a43bc87`, suite 32/632
 - [ ] T5 PR (link #19, #16, base sesuai A1) + Delivery Desk (task baru dari card #19, tanya user dulu)

@@ -6,6 +6,16 @@ Branch: `fix/19-store-connect-gaps` (dari `feat/16-sqlite-message-store` @ `6325
 
 ## 1. Yang baru dikerjakan
 
+Sesi 2026-12-07 ke-4 — CP1 + T4 selesai:
+- CP1: miaw-api `vitest run test/unit/routes` 20/212 hijau (dist core terbaru terpakai).
+- T4 unified review `pi-review` (openai-codex, outside voice) atas diff `6325d65..HEAD`. 3 temuan, semua dicek benar:
+  P1 `scheduleReconnect()` menolak di cap walau attempt terakhir masih menunggu → `connect()` manual yang gagal di
+  backoff itu set `disconnected` padahal timer jalan; P2 jalur close emit `reconnecting` lalu `disconnected` di cap;
+  P2 `onCorruptFile` dipanggil sebelum commit. Diperbaiki di `a43bc87` (test merah dulu, 3 test baru):
+  `isRegistered()`/`maxReconnectAttempts()` diekstrak, `handleDisconnect` memilih state dengan cap,
+  koreksi caller hanya bila masih `reconnecting`, callback korup setelah commit. `reconnect-backoff.test.ts` kini
+  men-`null`-kan timer yang di-clear (meniru timer yang sudah jalan). Suite 32/632, build + lint bersih.
+
 Sesi 2026-12-07 ke-3 — T3 (item 3) selesai:
 - `src/utils/sqlite-message-store.ts`: `CorruptStoreFileError` (export, tidak publik di `index.ts`), opsi
   `MigrationOptions.onCorruptFile`. SyntaxError dari reader / cek bentuk → batch terkumpul di-commit, nama file
@@ -64,11 +74,11 @@ Sesi 2026-12-07 ke-1:
 - Update **non-antre** (ubah ts/placeholder) yang ikut transaksi yang di-rollback tetap masuk `pending` sebagai
   insert (perilaku lama; placeholder→nyata jadi `upgraded` saat flush, sisanya `duplicate`). Tidak diubah.
 
-## 5. Next task: T4 (review)
+## 5. Next task: T5 (PR + Delivery Desk)
 
-CP1 hijau: core 32/629, miaw-api `vitest run test/unit/routes` 20/212 (node_modules memakai dist core terbaru).
-T4: review diff `6325d65..HEAD` (pi-review / code-review, outside voice bukan Claude) → remediasi.
-T5: PR (link #19, #16, base `feat/16-sqlite-message-store`) + Delivery Desk (tanya user dulu).
+Tanya user dulu: push branch, PR ke base `feat/16-sqlite-message-store` (bertumpuk di atas #18), body link #19 dan
+#16, ringkasan tiga item + temuan review. Delivery Desk: task baru dari card #19 — konfirmasi user sebelum menulis.
+Opsional QA dev-mis item 2 (plan "Verifikasi").
 
 ## 6. Perintah test
 
