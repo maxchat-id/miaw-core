@@ -16,6 +16,8 @@ Sesi 2026-12-07 ke-6 — QA dev-mis (user minta), hasil di komentar issue #19
 - Item 3 lulus lewat miaw-api (instance uji dengan `debug: true`; tanpa debug logger MiawClient `silent`).
 - Item 1 lulus kemudian: script langsung ke `SqliteMessageStore` dist dev-mis, folder sementara, mode DB terkunci
   (`BEGIN EXCLUSIVE` koneksi kedua) + disk penuh simulasi (`max_page_count`); komentar #19 7475956873.
+- Delivery Desk MC-642: step 3 → 5 pass (dev-mis); warning loud `STEPS_SKIPPED` (step 4) **belum di-ack** (tunggu
+  alasan user), soft `NO_STAGING_BOOKING`. Blast radius diajukan **high** → `qa_status: awaiting_stamp`.
 - Logging MiawClient (silent di miaw-api + pino buang argumen error) → issue gabungan core+api #22, tidak di #19.
 - Tenant `connected`, DB 1476 baris `integrity_check ok`. `qa19*` dihapus.
 - Temuan lama (tidak diubah): pino membuang argumen kedua `logger.error(msg, error)` → penyebab error tidak tercetak.
