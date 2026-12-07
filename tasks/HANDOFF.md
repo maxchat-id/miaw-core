@@ -74,11 +74,14 @@ Sesi 2026-12-07 ke-1:
 - Update **non-antre** (ubah ts/placeholder) yang ikut transaksi yang di-rollback tetap masuk `pending` sebagai
   insert (perilaku lama; placeholder→nyata jadi `upgraded` saat flush, sisanya `duplicate`). Tidak diubah.
 
-## 5. Next task: T5 (PR + Delivery Desk)
+## 5. Next task: sisa T5
 
-Tanya user dulu: push branch, PR ke base `feat/16-sqlite-message-store` (bertumpuk di atas #18), body link #19 dan
-#16, ringkasan tiga item + temuan review. Delivery Desk: task baru dari card #19 — konfirmasi user sebelum menulis.
-Opsional QA dev-mis item 2 (plan "Verifikasi").
+- PR https://github.com/maxchat-id/miaw-core/pull/20 dibuka (user setuju "PR dulu"). Stack: #17
+  (`fix/bound-message-store` → `feat/miaw-maxchat-integration`) ← #18 ← #20. Repo tanpa CI check.
+- `Closes #19` tidak menutup otomatis (base bukan default) → tutup manual setelah sampai `main`.
+- Setelah #18 merge: retarget #20 bila GitHub tidak memindahkan base otomatis.
+- Delivery Desk: belum — tunggu keputusan user.
+- Commit docs setelah `00f9e06` belum di-push (hanya tasks/).
 
 ## 6. Perintah test
 

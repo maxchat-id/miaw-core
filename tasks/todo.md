@@ -11,4 +11,4 @@
 
 ## Phase 2 — Review + ship
 - [x] T4 Review (pi-review, unified) → 3 temuan (P1, P2×2) semua valid → diperbaiki di `a43bc87`, suite 32/632
-- [ ] T5 PR (link #19, #16, base sesuai A1) + Delivery Desk (task baru dari card #19, tanya user dulu)
+- [~] T5 PR #20 dibuka 2026-12-07 (base `feat/16-sqlite-message-store`, stack #17 ← #18 ← #20; tidak ada CI) · Delivery Desk belum (tunggu user)
