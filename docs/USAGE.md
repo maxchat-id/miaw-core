@@ -153,6 +153,10 @@ after `connect()` resolves, and the state moves to `qr_required`. One code is
 issued per connection attempt: WhatsApp's background QR refreshes do not
 request a new one.
 
+Enter the code promptly. It only lives as long as the connection that issued
+it, about 2.5 minutes. When that runs out the connection closes, the half-made
+session is dropped (`loggedOut`), and the next `connect()` issues a new code.
+
 ```typescript
 const client = new MiawClient({
   instanceId: "bot1",
