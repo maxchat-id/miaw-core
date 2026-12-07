@@ -14,7 +14,10 @@ Sesi 2026-12-07 ke-6 — QA dev-mis (user minta), hasil di komentar issue #19
 - Item 2 lulus (script langsung di runtime dev-mis, mode memory). Lewat miaw-api sqlite tidak terjangkau: folder
   sesi rusak tertangkap store dulu (`MESSAGE_STORE_UNAVAILABLE` → `disconnected`, sesuai desain).
 - Item 3 lulus lewat miaw-api (instance uji dengan `debug: true`; tanpa debug logger MiawClient `silent`).
-- Item 1 unit test saja. Tenant `connected`, DB 1476 baris `integrity_check ok`. `qa19*` dihapus.
+- Item 1 lulus kemudian: script langsung ke `SqliteMessageStore` dist dev-mis, folder sementara, mode DB terkunci
+  (`BEGIN EXCLUSIVE` koneksi kedua) + disk penuh simulasi (`max_page_count`); komentar #19 7475628606.
+- Logging MiawClient (silent di miaw-api + pino buang argumen error) → issue gabungan core+api #22, tidak di #19.
+- Tenant `connected`, DB 1476 baris `integrity_check ok`. `qa19*` dihapus.
 - Temuan lama (tidak diubah): pino membuang argumen kedua `logger.error(msg, error)` → penyebab error tidak tercetak.
 
 Sesi 2026-12-07 ke-5 — T5 selesai:
