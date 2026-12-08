@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applied as it is read, so a file larger than the heap loads. The first time
   messages are dropped this way the old file is kept next to it as
   `messages.json.untrimmed` (a hard link, no copy).
+- **The pre-login attempt-cap error no longer says `(no QR issued)`.** It is
+  also raised when a QR was issued and left to expire; it now reads
+  `Could not register with WhatsApp after N attempts`.
 
 ### Changed
 

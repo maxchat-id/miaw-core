@@ -163,18 +163,24 @@ describe("messageStore option", () => {
     expect(client.getStoredMessage("m2", CHAT_A).raw.message.imageMessage).toEqual({});
   });
 
-  it("connects without the old messages when messages.json cannot be imported", async () => {
+  it("connects when messages.json is corrupt, and reports it once", async () => {
     mkdirSync(join(sessionPath, INSTANCE_ID), { recursive: true });
     writeFileSync(join(sessionPath, INSTANCE_ID, "messages.json"), `{"${CHAT_A}": [{"id": `);
     const client = makeClient("sqlite");
+    const error = jest.spyOn(client.logger, "error");
     const warn = jest.spyOn(client.logger, "warn");
 
     await start(client);
+    await client.connect();
 
-    expect(client.authHandler.initialize).toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("Failed to migrate messages.json"),
-      expect.any(SyntaxError)
+    expect(client.authHandler.initialize).toHaveBeenCalledTimes(2);
+    const reports = error.mock.calls.filter(([text]) => String(text).includes("messages.json"));
+    expect(reports).toEqual([
+      [expect.stringContaining("messages.json of store-client is corrupt"), expect.any(Error)],
+    ]);
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("Failed to migrate"),
+      expect.anything()
     );
   });
 

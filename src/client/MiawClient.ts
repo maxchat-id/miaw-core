@@ -401,6 +401,12 @@ export class MiawClient extends EventEmitter {
             `[message-store] Migrating messages.json of ${instanceId}: ${read} read, ${imported} imported`
           );
         },
+        onCorruptFile: (error) => {
+          this.logger.error(
+            `[message-store] ${error.file} of ${instanceId} is corrupt: imported the messages before the damage; it is not read again until it changes:`,
+            error
+          );
+        },
       });
       if (imported > 0) {
         this.logger.info(`[message-store] Migrated ${imported} messages of ${instanceId} to sqlite`);
@@ -602,9 +608,11 @@ export class MiawClient extends EventEmitter {
       }
       this.emit("error", error as Error);
 
-      if (this.options.autoReconnect) {
-        this.scheduleReconnect();
-      }
+      // Leave `connecting`: the scheduled retry must get past connect()'s
+      // "already connecting" guard, and nothing may claim a retry that is not
+      // scheduled.
+      const scheduled = this.options.autoReconnect && this.scheduleReconnect();
+      this.updateConnectionState(scheduled ? "reconnecting" : "disconnected");
     }
   }
 
@@ -767,8 +775,14 @@ export class MiawClient extends EventEmitter {
       if (connection === "close") {
         const shouldReconnect = this.handleDisconnect(lastDisconnect);
 
-        if (shouldReconnect && this.options.autoReconnect) {
-          this.scheduleReconnect();
+        // Nothing scheduled after all (disposed meanwhile): not `reconnecting` then.
+        if (
+          shouldReconnect &&
+          this.options.autoReconnect &&
+          !this.scheduleReconnect() &&
+          this.connectionState === "reconnecting"
+        ) {
+          this.updateConnectionState("disconnected");
         }
       } else if (connection === "open") {
         this.reconnectAttempts = 0;
@@ -2108,9 +2122,11 @@ export class MiawClient extends EventEmitter {
     // that needed connecting — miaw-api's connectIfIdle() did exactly that and
     // tore down the handshake, which WhatsApp then rejected as loggedOut,
     // wiping the freshly issued credentials.
-    this.updateConnectionState(
-      this.willReconnectAfter(statusCode) ? "reconnecting" : "disconnected"
-    );
+    // At the attempt cap nothing will be scheduled: not `reconnecting` then.
+    const reconnecting =
+      this.willReconnectAfter(statusCode) &&
+      (this.reconnectTimer !== null || this.reconnectAttempts < this.maxReconnectAttempts());
+    this.updateConnectionState(reconnecting ? "reconnecting" : "disconnected");
     this.emit("disconnected", reason, statusCode);
 
     // Reset label sync state so next connection will trigger fresh sync
@@ -2146,38 +2162,23 @@ export class MiawClient extends EventEmitter {
 
   /**
    * Schedule reconnection attempt
+   * @returns whether a reconnect is now scheduled
    */
-  private scheduleReconnect(): void {
+  private scheduleReconnect(): boolean {
     // A disposed client must never emit or reschedule — an in-flight attempt can
     // reach here after teardown; bail silently instead of crashing the process.
-    if (this.disposed) return;
+    if (this.disposed) return false;
 
-    // Sessions that have never registered (fresh QR/pairing logins) are capped at
-    // a small number of attempts: if WhatsApp rejects the registration handshake
-    // (e.g. statusCode 428) before issuing a QR, retrying ~40 times/2min just
-    // hammers registration and can get the IP rate-limited. Established sessions
-    // keep the configured (possibly Infinite) limit but now with backoff.
-    //
-    // `creds.registered` can read false on a working rc13 session, but `creds.me`
-    // is only set once a session has successfully paired — so treat either as an
-    // established (post-login) session that should keep retrying.
-    const registered = Boolean(
-      this.authState?.creds?.registered || this.authState?.creds?.me
-    );
-    const maxAttempts = registered
-      ? this.options.maxReconnectAttempts
-      : Math.min(
-          this.options.maxReconnectAttempts,
-          THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS
-        );
-
+    const maxAttempts = this.maxReconnectAttempts();
     if (this.reconnectAttempts >= maxAttempts) {
-      const message = registered
+      // The last allowed attempt is still pending: a reconnect stays scheduled.
+      if (this.reconnectTimer) return true;
+      const message = this.isRegistered()
         ? "Max reconnection attempts reached"
-        : `Could not register with WhatsApp after ${this.reconnectAttempts} attempts (no QR issued)`;
+        : `Could not register with WhatsApp after ${this.reconnectAttempts} attempts`;
       this.logger.error(message);
       this.emit("error", new Error(message));
-      return;
+      return false;
     }
 
     if (this.reconnectTimer) {
@@ -2197,11 +2198,33 @@ export class MiawClient extends EventEmitter {
     this.emit("reconnecting", this.reconnectAttempts);
 
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       this.logger.info(
         `Reconnecting... Attempt ${this.reconnectAttempts} (delay ${delay}ms)`
       );
       this.connect();  // This will set state to "connecting"
     }, delay);
+    return true;
+  }
+
+  /** Whether this session has paired with WhatsApp before. */
+  private isRegistered(): boolean {
+    // `creds.registered` can read false on a working rc13 session, but `creds.me`
+    // is only set once a session has successfully paired — so treat either as an
+    // established (post-login) session that should keep retrying.
+    return Boolean(this.authState?.creds?.registered || this.authState?.creds?.me);
+  }
+
+  /** Reconnect attempts allowed before giving up. */
+  private maxReconnectAttempts(): number {
+    // Sessions that have never registered (fresh QR/pairing logins) are capped at
+    // a small number of attempts: if WhatsApp rejects the registration handshake
+    // (e.g. statusCode 428) before issuing a QR, retrying ~40 times/2min just
+    // hammers registration and can get the IP rate-limited. Established sessions
+    // keep the configured (possibly Infinite) limit but now with backoff.
+    return this.isRegistered()
+      ? this.options.maxReconnectAttempts
+      : Math.min(this.options.maxReconnectAttempts, THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS);
   }
 
   /**
@@ -2236,6 +2259,10 @@ export class MiawClient extends EventEmitter {
     this.connectionWatchdogTimer = setTimeout(() => {
       const currentState = this.connectionState;
       const elapsed = Date.now() - this.connectionStateTimestamp;
+
+      // A backoff can outlast the watchdog; `reconnecting` is not stuck while
+      // its timer is pending.
+      if (currentState === "reconnecting" && this.reconnectTimer) return;
 
       // If stuck in connecting/reconnecting for too long, reset to disconnected
       if (
