@@ -60,7 +60,7 @@ QA: issue #24 komentar 7483500107 (timing) dan 7484607250 (kode kedaluwarsa).
    (komentar #24 7505264303): sebelum fix QR basi tetap 200 setelah `DELETE …/connection`, sesudah fix 404;
    `autoReconnect: false` + QR habis → `timedOut` → `disconnected` → 404. Log dev-mis `/tmp/qa24b-api-*.log`.
 4. Socket lama saat `connect()` di `qr_required`: issue terpisah core#26 (di luar scope #24).
-5. Temuan QA, belum ada issue: sesi QR yang belum pernah pair, dengan opsi default, berhenti retry setelah
+5. Temuan QA, issue core#27 (butuh keputusan desain, lihat issue): sesi QR yang belum pernah pair, dengan opsi default, berhenti retry setelah
    `PRELOGIN_MAX_RECONNECT_ATTEMPTS` (5) tapi state tetap `reconnecting` (bukan `disconnected`), jadi QR cache juga tetap.
 
 ## 5. Catatan
