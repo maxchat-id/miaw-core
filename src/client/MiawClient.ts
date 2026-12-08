@@ -22,10 +22,16 @@ import { createFilteredLogger } from "../utils/filtered-logger.js";
 import { shouldSyncHistoryType } from "../utils/history-sync.js";
 import {
   dropOldestMessages,
+  isPlaceholderMessage,
   newestMessages,
   readMessageStoreFile,
   withoutThumbnails,
+  MessageStoreUnavailableError,
+  type MessageStore,
+  type PutResult,
 } from "../utils/message-store.js";
+import { MemoryMessageStore, trimThreshold } from "../utils/memory-message-store.js";
+import { isSqliteSupported, SqliteMessageStore } from "../utils/sqlite-message-store.js";
 import {
   enableConsoleFilter,
   disableConsoleFilter,
@@ -89,6 +95,7 @@ import {
   FetchAllContactsResult,
   FetchAllGroupsResult,
   FetchAllLabelsResult,
+  FetchChatMessagesOptions,
   FetchChatMessagesResult,
   FetchAllChatsResult,
   ChatInfo,
@@ -217,23 +224,17 @@ class LruCache {
 /**
  * Main client class for interacting with WhatsApp
  */
-type StoreMessageResult = "inserted" | "upgraded" | "duplicate";
 type MessageCheckpointMode = "timer" | "lifecycle";
 type MessageStoreSnapshot = Record<string, MiawMessage[]>;
 
 class MessagePersistenceCancelledError extends Error {}
 
 export class MiawClient extends EventEmitter {
-  private static readonly PLACEHOLDER_STUB_TYPES = new Set<unknown>([
-    2,
-    39,
-    75,
-    "CIPHERTEXT",
-    "E2E_ENCRYPTED",
-    "E2E_ENCRYPTED_NOW",
-  ]);
   private static readonly MESSAGE_CHECKPOINT_RETRY_DELAYS = [250, 1000] as const;
   private static readonly MESSAGE_SERIALIZATION_BATCH_SIZE = 50;
+  /** Messages per getChatMessages() page: the default and the most. */
+  private static readonly MESSAGE_PAGE_DEFAULT = 50;
+  private static readonly MESSAGE_PAGE_MAX = 500;
   private options: Required<Omit<MiawClientOptions, "proxy" | "agent" | "fetchAgent" | "usePairingCode" | "phoneNumber" | "browser">> & Pick<MiawClientOptions, "proxy" | "agent" | "fetchAgent" | "usePairingCode" | "phoneNumber" | "browser">;
   private socket: WASocket | null = null;
   private authHandler: AuthHandler;
@@ -270,8 +271,7 @@ export class MiawClient extends EventEmitter {
   // Custom stores for contacts, chats, messages (Baileys v7 removed makeInMemoryStore)
   private contactsStore: Map<string, ContactInfo> = new Map();
   private chatsStore: Map<string, ChatInfo> = new Map();
-  private messagesStore: Map<string, MiawMessage[]> = new Map();
-  private messageIdIndex: Map<string, Map<string, number>> = new Map();
+  private messageStore: MessageStore;
   private currentMessageRevision = 0;
   private persistedMessageRevision = 0;
   private inFlightMessageRevision = 0;
@@ -283,13 +283,10 @@ export class MiawClient extends EventEmitter {
   private messageCheckpointWaitingSince = 0;
   // When the timer last started a checkpoint; 0 after one that failed.
   private messageCheckpointStartedAt = 0;
-  // Running count of stored messages. Only says when to check the instance
-  // limit; the check itself counts the store.
-  private storedMessageCount = 0;
-  // Chats whose loadMoreMessages() answer just arrived, and until when they
-  // are left untrimmed so the caller can read what it asked for.
-  private messageTrimHolds: Map<string, number> = new Map();
   private persistenceEpoch = 0;
+  private messageRetentionTimer: NodeJS.Timeout | null = null;
+  // Settles when the latest retention prune is done; prunes run one at a time.
+  private messageRetentionRun: Promise<void> = Promise.resolve();
   private messageIngestionGeneration = 0;
   private activeMessageUpserts = new Set<Promise<void>>();
   // Settles when the latest message upsert is done; the next one waits on it so
@@ -344,6 +341,11 @@ export class MiawClient extends EventEmitter {
         CACHE_CONFIG.MESSAGES_MAX_PER_INSTANCE
       ),
       storeMessageThumbnails: options.storeMessageThumbnails === true,
+      messageStore: options.messageStore === "sqlite" ? "sqlite" : "memory",
+      messageRetentionDays: MiawClient.messageLimit(
+        options.messageRetentionDays,
+        CACHE_CONFIG.MESSAGE_RETENTION_DAYS
+      ),
       proxy: options.proxy,
       agent: options.agent,
       fetchAgent: options.fetchAgent,
@@ -351,9 +353,16 @@ export class MiawClient extends EventEmitter {
       phoneNumber: options.phoneNumber,
       browser: options.browser,
     };
+    // A configuration error: fail here rather than on every connect.
+    if (this.options.messageStore === "sqlite" && !isSqliteSupported()) {
+      throw new MessageStoreUnavailableError(
+        `messageStore "sqlite" needs Node.js >= 22.13 (running ${process.versions.node})`
+      );
+    }
 
     // Use the initialized logger
     this.logger = logger;
+    this.messageStore = this.createMessageStore();
 
     // Enable console filter to suppress libsignal logs when debug is off
     // libsignal logs directly to console.info/warn, bypassing our logger
@@ -366,6 +375,95 @@ export class MiawClient extends EventEmitter {
       this.options.sessionPath,
       this.options.instanceId
     );
+  }
+
+  /** A new, empty store of the configured kind; a sqlite one opens on connect. */
+  private createMessageStore(): MessageStore {
+    if (this.options.messageStore !== "sqlite") {
+      return new MemoryMessageStore(this.options);
+    }
+    return new SqliteMessageStore({
+      dir: path.join(this.options.sessionPath, this.options.instanceId),
+      cacheLimits: this.options,
+      onError: (error) => {
+        this.logger.error(`[message-store] ${error.code}: ${error.message}`);
+        // Reported from inside a store write: an unheard error must not throw there.
+        if (this.listenerCount("error") > 0) this.emit("error", error);
+      },
+    });
+  }
+
+  /**
+   * Import what the memory store left in `messages.json` into the sqlite
+   * store. A failure is logged: the next connect resumes the import.
+   */
+  private async migrateMessagesFile(store: SqliteMessageStore): Promise<void> {
+    const instanceId = this.options.instanceId;
+    try {
+      const imported = await store.migrate({
+        prepare: (message) => this.compactForStore({ ...message }),
+        onProgress: ({ read, imported }) => {
+          this.logger.info(
+            `[message-store] Migrating messages.json of ${instanceId}: ${read} read, ${imported} imported`
+          );
+        },
+      });
+      if (imported > 0) {
+        this.logger.info(`[message-store] Migrated ${imported} messages of ${instanceId} to sqlite`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[message-store] Failed to migrate messages.json of ${instanceId}; the next connect resumes:`,
+        error
+      );
+    }
+  }
+
+  /** Prune the sqlite store now and every hour after, unless already running. */
+  private startMessageRetention(): void {
+    void this.runMessageRetention();
+    if (this.messageRetentionTimer) return;
+    this.messageRetentionTimer = setInterval(
+      () => void this.runMessageRetention(),
+      TIMEOUTS.MESSAGE_RETENTION_INTERVAL
+    );
+    this.messageRetentionTimer.unref();
+  }
+
+  /** Delete what is older than `messageRetentionDays` from the sqlite store. */
+  private runMessageRetention(): Promise<void> {
+    const prune = async (): Promise<void> => {
+      const days = this.options.messageRetentionDays;
+      if (!(this.messageStore instanceof SqliteMessageStore) || days <= 0) return;
+      const before = Math.floor(Date.now() / 1000) - days * 86_400;
+      const pruned = await this.messageStore.prune(before);
+      if (pruned > 0) {
+        this.logger.debug(`[message-store] Pruned ${pruned} messages older than ${days} days`);
+      }
+    };
+    this.messageRetentionRun = this.messageRetentionRun.then(prune).catch((error) => {
+      this.logger.warn("Failed to prune the message store:", error);
+    });
+    return this.messageRetentionRun;
+  }
+
+  /**
+   * Change how many days messages stay in the `sqlite` store; `0` keeps
+   * every message. Prunes at once with the new value.
+   * @throws RangeError when `days` is not a whole number >= 0
+   * @returns Settles when that prune is done
+   */
+  setMessageRetentionDays(days: number): Promise<void> {
+    if (!Number.isInteger(days) || days < 0) {
+      throw new RangeError(`messageRetentionDays must be a whole number >= 0, got ${days}`);
+    }
+    this.options.messageRetentionDays = days;
+    return this.runMessageRetention();
+  }
+
+  /** The store when it is the in-memory one, which is checkpointed to `messages.json`. */
+  private get memoryStore(): MemoryMessageStore | undefined {
+    return this.messageStore instanceof MemoryMessageStore ? this.messageStore : undefined;
   }
 
   /** A message-store limit option: a whole number, `0` for no limit. */
@@ -418,7 +516,15 @@ export class MiawClient extends EventEmitter {
       this.loadContactsFromFile();
       this.loadLidMappingsFromFile();  // Load LID mappings BEFORE chats for resolution
       this.loadChatsFromFile();
-      this.loadMessagesFromFile();
+      if (this.messageStore instanceof SqliteMessageStore) {
+        this.messageStore.open();
+        // Before the socket exists, so nothing is stored while it runs.
+        await this.migrateMessagesFile(this.messageStore);
+        if (!isCurrentAttempt()) return;
+        this.startMessageRetention();
+      } else {
+        this.loadMessagesFromFile();
+      }
 
       // Load auth state
       const { state, saveCreds } = await this.authHandler.initialize();
@@ -494,6 +600,12 @@ export class MiawClient extends EventEmitter {
     } catch (error) {
       if (!isCurrentAttempt()) return;
       this.logger.error("Failed to connect:", error);
+      if (error instanceof MessageStoreUnavailableError) {
+        // Reconnecting cannot open the store: stay down until the cause is fixed.
+        this.updateConnectionState("disconnected");
+        this.emit("error", error);
+        return;
+      }
       this.emit("error", error as Error);
 
       if (this.options.autoReconnect) {
@@ -674,10 +786,10 @@ export class MiawClient extends EventEmitter {
 
         // Log store sizes after connection
         if (this.options.debug) {
-          this.logger.debug(`[ready] Stores: contacts=${this.contactsStore.size}, chats=${this.chatsStore.size}, messages=${this.messagesStore.size}`);
+          this.logger.debug(`[ready] Stores: contacts=${this.contactsStore.size}, chats=${this.chatsStore.size}, messages=${this.messageStore.stats().chats}`);
           // Also log after a delay to catch async updates
           setTimeout(() => {
-            this.logger.debug(`[ready+5s] Stores: contacts=${this.contactsStore.size}, chats=${this.chatsStore.size}, messages=${this.messagesStore.size}`);
+            this.logger.debug(`[ready+5s] Stores: contacts=${this.contactsStore.size}, chats=${this.chatsStore.size}, messages=${this.messageStore.stats().chats}`);
           }, 5000);
         }
 
@@ -801,7 +913,7 @@ export class MiawClient extends EventEmitter {
       // What the caller asked for is older than everything kept: leave the
       // chat untrimmed long enough for the caller to read it.
       if (request) {
-        this.holdMessageTrim(request.jid);
+        this.messageStore.hold(request.jid);
       }
 
       // Update messages from history
@@ -811,22 +923,24 @@ export class MiawClient extends EventEmitter {
       let answered = 0;
       let messagesLoaded = 0;
       const taggedRefs: { chatJid: string; id: string }[] = [];
-      for (const msg of messages) {
-        // An answer holds one chat, keyed by how the phone stores it (@lid or
-        // PN) whatever the anchor's remoteJid was; an @lid one would otherwise
-        // land in the @lid bucket instead of the chat asked about.
-        const chatJid = request && this.mayBelongToChat(msg?.key?.remoteJid, request.jid) ? request.jid : undefined;
-        const stored = this.addMessageToStore(msg, chatJid);
-        if (!stored) continue;
-        if (stored.changed) anyNew = true;
-        if (stored.changed && stored.hasUnresolvedTags && stored.id) {
-          taggedRefs.push({ chatJid: stored.chatJid, id: stored.id });
+      this.messageStore.transaction(() => {
+        for (const msg of messages) {
+          // An answer holds one chat, keyed by how the phone stores it (@lid or
+          // PN) whatever the anchor's remoteJid was; an @lid one would otherwise
+          // land in the @lid bucket instead of the chat asked about.
+          const chatJid = request && this.mayBelongToChat(msg?.key?.remoteJid, request.jid) ? request.jid : undefined;
+          const stored = this.addMessageToStore(msg, chatJid);
+          if (!stored) continue;
+          if (stored.changed) anyNew = true;
+          if (stored.changed && stored.hasUnresolvedTags && stored.id) {
+            taggedRefs.push({ chatJid: stored.chatJid, id: stored.id });
+          }
+          if (request && stored.chatJid === request.jid) {
+            answered++;
+            if (stored.publicChanged) messagesLoaded++;
+          }
         }
-        if (request && stored.chatJid === request.jid) {
-          answered++;
-          if (stored.publicChanged) messagesLoaded++;
-        }
-      }
+      });
 
       const finish = (): void => {
         if (anyNew) {
@@ -974,7 +1088,7 @@ export class MiawClient extends EventEmitter {
 
           await this.resolveMentionPhones(normalized);
 
-          // Store message in messagesStore (deduped by id). Inbound messages
+          // Store message in messageStore (deduped by id). Inbound messages
           // fire "message". Own outgoing (fromMe) are stored but only surfaced
           // on "message_own" when they were NOT sent via our API (i.e. typed on
           // the paired phone) — API sends are matched via selfSentIds and
@@ -984,12 +1098,12 @@ export class MiawClient extends EventEmitter {
 
           const storeResult = this.storeMessage(normalized);
           const isNew = storeResult !== "duplicate";
-          if (isNew && !normalized.fromMe && !this.isPlaceholder(normalized)) {
+          if (isNew && !normalized.fromMe && !isPlaceholderMessage(normalized)) {
             this.emit("message", normalized);
           } else if (
             isNew &&
             normalized.fromMe &&
-            !this.isPlaceholder(normalized) &&
+            !isPlaceholderMessage(normalized) &&
             normalized.id &&
             !this.consumeSelfSent(normalized.id)
           ) {
@@ -1307,7 +1421,7 @@ export class MiawClient extends EventEmitter {
       if (pn) {
         // The native store returns device-specific JIDs (e.g. '123:0@s.whatsapp.net');
         // normalize to a clean user JID so cache entries (and normalized.from /
-        // messagesStore keys) match every other resolution path.
+        // messageStore keys) match every other resolution path.
         const normalizedPn = jidNormalizedUser(pn);
         this.addLidMapping(lidJid, normalizedPn, "NativeStore");
         return normalizedPn;
@@ -1844,7 +1958,7 @@ export class MiawClient extends EventEmitter {
       id: normalized.id,
       changed: result !== "duplicate",
       publicChanged:
-        result !== "duplicate" && !this.isPlaceholder(normalized),
+        result !== "duplicate" && !isPlaceholderMessage(normalized),
       hasUnresolvedTags:
         normalized.mentions?.some(
           (mention) => !mention.phone && mention.jid.endsWith("@lid")
@@ -1865,8 +1979,7 @@ export class MiawClient extends EventEmitter {
   ): Promise<void> {
     const lids = new Set<string>();
     for (const { chatJid, id } of refs) {
-      const index = this.storedMessageIndex(chatJid, id);
-      const stored = index === undefined ? undefined : this.messagesStore.get(chatJid)?.[index];
+      const stored = this.messageStore.get(chatJid, id);
       for (const mention of stored?.mentions ?? []) {
         if (!mention.phone && mention.jid.endsWith("@lid")) lids.add(mention.jid);
       }
@@ -1879,36 +1992,23 @@ export class MiawClient extends EventEmitter {
 
     let patched = false;
     for (const { chatJid, id } of refs) {
-      const bucket = this.messagesStore.get(chatJid);
-      const index = this.storedMessageIndex(chatJid, id);
-      const stored = bucket && index !== undefined ? bucket[index] : undefined;
-      if (!bucket || index === undefined || !stored?.mentions) continue;
-      if (!stored.mentions.some((mention) => !mention.phone && phones[mention.jid])) continue;
+      const stored = this.messageStore.get(chatJid, id);
+      const mentions = stored?.mentions;
+      if (!stored || !mentions) continue;
+      if (!mentions.some((mention) => !mention.phone && phones[mention.jid])) continue;
       // Replace rather than mutate, like the other store updates.
-      bucket[index] = {
+      this.messageStore.update(chatJid, id, () => ({
         ...stored,
-        mentions: stored.mentions.map((mention) => {
+        mentions: mentions.map((mention) => {
           const phone = mention.phone ? undefined : phones[mention.jid];
           return phone ? { ...mention, phone } : mention;
         }),
-      };
+      }));
       patched = true;
     }
     if (patched) {
       this.currentMessageRevision++;
     }
-  }
-
-  /** Index of a stored message in its chat bucket, by message id. */
-  private storedMessageIndex(chatJid: string, id: string): number | undefined {
-    const bucket = this.messagesStore.get(chatJid);
-    if (!bucket) return undefined;
-    let bucketIndex = this.messageIdIndex.get(chatJid);
-    if (!bucketIndex) {
-      bucketIndex = this.buildMessageIdIndex(bucket);
-      this.messageIdIndex.set(chatJid, bucketIndex);
-    }
-    return bucketIndex.get(id);
   }
 
   /**
@@ -1936,6 +2036,10 @@ export class MiawClient extends EventEmitter {
   }
 
   private async performDispose(): Promise<void> {
+    if (this.messageRetentionTimer) {
+      clearInterval(this.messageRetentionTimer);
+      this.messageRetentionTimer = null;
+    }
     const persistence = this.quiesceMessagePersistence();
     const socket = this.socket;
     if (socket) this.removeSocketEvents();
@@ -1962,6 +2066,8 @@ export class MiawClient extends EventEmitter {
         }
       },
       () => this.updateConnectionState("disconnected"),
+      // After the last write above; stops a migration after its running batch.
+      () => this.messageStore.close(),
     ]);
   }
 
@@ -2714,7 +2820,7 @@ export class MiawClient extends EventEmitter {
 
   /**
    * Decode a poll vote update and emit `poll_vote` with the aggregated tally.
-   * Requires the original poll-creation message to be in `messagesStore` (so its
+   * Requires the original poll-creation message to be in `messageStore` (so its
    * encryption secret is available). Best-effort; never throws to the caller.
    */
   private async handlePollVote(
@@ -2728,12 +2834,7 @@ export class MiawClient extends EventEmitter {
     }
 
     // Find the original poll-creation message we stored.
-    const bucket = this.messagesStore.get(chatId) || [];
-    const storedIndex = bucket.findIndex(
-      (message) =>
-        message.id === pollMessageId || message.raw?.key?.id === pollMessageId
-    );
-    const stored = bucket[storedIndex];
+    const stored = this.messageStore.get(chatId, pollMessageId);
     if (!stored?.raw?.message) {
       return;
     }
@@ -2745,7 +2846,7 @@ export class MiawClient extends EventEmitter {
       stored.raw,
       { pollUpdates: [...(stored.raw.pollUpdates || []), ...pollUpdates] }
     );
-    bucket[storedIndex] = { ...stored, raw };
+    this.messageStore.update(chatId, pollMessageId, () => ({ ...stored, raw }));
     this.currentMessageRevision++;
     this.saveMessagesToFile();
 
@@ -4153,59 +4254,15 @@ export class MiawClient extends EventEmitter {
   private storeMessage(
     normalized: MiawMessage,
     persist = true
-  ): StoreMessageResult {
-    const chatJid = normalized.from;
-    const bucket = this.messagesStore.get(chatJid);
-    const storedMessage = this.compactForStore({ ...normalized });
+  ): PutResult {
+    const result = this.messageStore.put(this.compactForStore({ ...normalized }));
+    if (result === "duplicate") return result;
 
-    if (bucket) {
-      let bucketIndex = this.messageIdIndex.get(chatJid);
-      if (!bucketIndex) {
-        bucketIndex = this.buildMessageIdIndex(bucket);
-        this.messageIdIndex.set(chatJid, bucketIndex);
-      }
-
-      // An empty id (missing key.id) can't be deduped, so append it.
-      const existingIndex = normalized.id
-        ? bucketIndex.get(normalized.id)
-        : undefined;
-
-      if (existingIndex !== undefined) {
-        const existing = bucket[existingIndex];
-        if (
-          this.isPlaceholder(existing) &&
-          !this.isPlaceholder(normalized)
-        ) {
-          bucket[existingIndex] = storedMessage;
-          this.currentMessageRevision++;
-          if (persist) {
-            this.saveMessagesToFile();
-          }
-          return "upgraded";
-        }
-        return "duplicate";
-      }
-
-      const newIndex = bucket.length;
-      bucket.push(storedMessage);
-      if (normalized.id) {
-        bucketIndex.set(normalized.id, newIndex);
-      }
-    } else {
-      this.messagesStore.set(chatJid, [storedMessage]);
-      this.messageIdIndex.set(
-        chatJid,
-        normalized.id ? new Map([[normalized.id, 0]]) : new Map()
-      );
-    }
-
-    this.storedMessageCount++;
-    this.enforceMessageLimits(chatJid);
     this.currentMessageRevision++;
     if (persist) {
       this.saveMessagesToFile();
     }
-    return "inserted";
+    return result;
   }
 
   /**
@@ -4225,110 +4282,6 @@ export class MiawClient extends EventEmitter {
       );
     }
     return message;
-  }
-
-  /** How many messages over `limit` are tolerated before trimming back to it. */
-  private static trimThreshold(limit: number): number {
-    return limit + Math.max(1, Math.ceil(limit * CACHE_CONFIG.MESSAGES_TRIM_SLACK));
-  }
-
-  /** Leave a chat untrimmed for a while, and forget the holds that ran out. */
-  private holdMessageTrim(chatJid: string): void {
-    const now = Date.now();
-    for (const [jid, until] of this.messageTrimHolds) {
-      if (until <= now) this.messageTrimHolds.delete(jid);
-    }
-    this.messageTrimHolds.set(chatJid, now + TIMEOUTS.LOADED_HISTORY_HOLD);
-  }
-
-  private isMessageTrimHeld(chatJid: string): boolean {
-    const until = this.messageTrimHolds.get(chatJid);
-    return until !== undefined && Date.now() < until;
-  }
-
-  /**
-   * Keep the store within `maxMessagesPerChat` and `maxStoredMessages` after
-   * a message went into `chatJid`. Trimming replaces the chat's array, so an
-   * active checkpoint keeps the snapshot it took.
-   */
-  private enforceMessageLimits(chatJid: string): void {
-    const perChat = this.options.maxMessagesPerChat;
-    const bucket = this.messagesStore.get(chatJid);
-    if (
-      perChat > 0 &&
-      bucket &&
-      bucket.length > MiawClient.trimThreshold(perChat) &&
-      !this.isMessageTrimHeld(chatJid)
-    ) {
-      this.replaceMessageBucket(
-        chatJid,
-        newestMessages(bucket, perChat, CACHE_CONFIG.MESSAGES_MAX_OLD_POLLS_PER_CHAT)
-      );
-    }
-
-    const perInstance = this.options.maxStoredMessages;
-    if (
-      perInstance > 0 &&
-      this.storedMessageCount > MiawClient.trimThreshold(perInstance)
-    ) {
-      this.trimStoredMessages(perInstance);
-    }
-  }
-
-  /** Drop the oldest messages of the instance until `limit` are left. */
-  private trimStoredMessages(limit: number): void {
-    const changed = dropOldestMessages(this.messagesStore, limit, (jid) =>
-      this.isMessageTrimHeld(jid)
-    );
-    for (const [jid, bucket] of changed) {
-      this.replaceMessageBucket(jid, bucket);
-    }
-
-    let total = 0;
-    for (const bucket of this.messagesStore.values()) total += bucket.length;
-    // Still over when the rest cannot go (one message per chat, polls, held
-    // chats): count from the limit again so the next check is not per message.
-    this.storedMessageCount = Math.min(total, limit);
-  }
-
-  private replaceMessageBucket(chatJid: string, bucket: MiawMessage[]): void {
-    const previous = this.messagesStore.get(chatJid);
-    if (previous === bucket) return;
-    this.storedMessageCount -= (previous?.length ?? 0) - bucket.length;
-    this.messagesStore.set(chatJid, bucket);
-    this.messageIdIndex.set(chatJid, this.buildMessageIdIndex(bucket));
-  }
-
-  private buildMessageIdIndex(
-    messages: MiawMessage[]
-  ): Map<string, number> {
-    const index = new Map<string, number>();
-    messages.forEach((message, arrayIndex) => {
-      const id = message && typeof message === "object" ? message.id : undefined;
-      if (typeof id === "string" && id && !index.has(id)) {
-        index.set(id, arrayIndex);
-      }
-    });
-    return index;
-  }
-
-  private isPlaceholder(message: MiawMessage): boolean {
-    if (message.type !== "unknown" || message.text || message.media) {
-      return false;
-    }
-
-    const rawMessage = message.raw?.message;
-    if (
-      rawMessage &&
-      typeof rawMessage === "object" &&
-      Object.keys(rawMessage).length > 0
-    ) {
-      return false;
-    }
-
-    return MiawClient.PLACEHOLDER_STUB_TYPES.has(
-      message.raw?.messageStubType
-    );
   }
 
   private cancelMessageCheckpointTimer(): void {
@@ -4418,10 +4371,12 @@ export class MiawClient extends EventEmitter {
     this.connectionAttemptGeneration++;
     this.messageIngestionGeneration++;
     this.cancelMessageCheckpointTimer();
-    this.messagesStore.clear();
-    this.messageIdIndex.clear();
-    this.storedMessageCount = 0;
-    this.messageTrimHolds.clear();
+    try {
+      this.messageStore.destroy();
+    } catch (error) {
+      this.logger.warn("Failed to delete the message store:", error);
+    }
+    this.messageStore = this.createMessageStore();
     this.messageCheckpointStartedAt = 0;
     this.currentMessageRevision = 0;
     this.persistedMessageRevision = 0;
@@ -4438,7 +4393,7 @@ export class MiawClient extends EventEmitter {
    * not later after the first change still waiting.
    */
   private saveMessagesToFile(): void {
-    if (this.persistedMessageRevision >= this.currentMessageRevision) {
+    if (!this.memoryStore || this.persistedMessageRevision >= this.currentMessageRevision) {
       return;
     }
 
@@ -4482,6 +4437,8 @@ export class MiawClient extends EventEmitter {
     targetRevision: number,
     mode: MessageCheckpointMode
   ): Promise<void> {
+    // Only the in-memory store is checkpointed to a file.
+    if (!this.memoryStore) return;
     const callerEpoch = this.persistenceEpoch;
     while (this.persistedMessageRevision < targetRevision) {
       let checkpoint = this.messageCheckpointPromise;
@@ -4543,7 +4500,7 @@ export class MiawClient extends EventEmitter {
 
   private captureMessagesStoreSnapshot(): MessageStoreSnapshot {
     const snapshot: MessageStoreSnapshot = {};
-    for (const [jid, messages] of this.messagesStore) {
+    for (const [jid, messages] of this.memoryStore?.entries() ?? []) {
       snapshot[jid] = [...messages];
     }
     return snapshot;
@@ -4724,6 +4681,8 @@ export class MiawClient extends EventEmitter {
    * are to a running store: a file this client wrote itself loads as it is.
    */
   private loadMessagesFromFile(): void {
+    const store = this.memoryStore;
+    if (!store) return;
     try {
       const messagesPath = this.getMessagesFilePath();
       this.cleanupStaleMessageTempFiles(messagesPath);
@@ -4735,10 +4694,10 @@ export class MiawClient extends EventEmitter {
 
       const perChat = this.options.maxMessagesPerChat;
       const perInstance = this.options.maxStoredMessages;
-      const chatThreshold = MiawClient.trimThreshold(perChat);
+      const chatThreshold = trimThreshold(perChat);
       const keepPolls = CACHE_CONFIG.MESSAGES_MAX_OLD_POLLS_PER_CHAT;
       const keepThumbnails = this.options.storeMessageThumbnails;
-      const isHeld = (jid: string): boolean => this.isMessageTrimHeld(jid);
+      const isHeld = (jid: string): boolean => store.isHeld(jid);
       const loadedStore = new Map<string, MiawMessage[]>();
       let chatJid = "";
       let bucket: MiawMessage[] = [];
@@ -4749,7 +4708,7 @@ export class MiawClient extends EventEmitter {
       // chat within its own. The instance limit is applied while reading as
       // well, each time this many messages are in memory.
       let instanceCheckAt =
-        perInstance > 0 ? 2 * MiawClient.trimThreshold(perInstance) : Infinity;
+        perInstance > 0 ? 2 * trimThreshold(perInstance) : Infinity;
 
       const isStore = readMessageStoreFile(messagesPath, {
         onChat: (jid) => {
@@ -4784,32 +4743,14 @@ export class MiawClient extends EventEmitter {
             bucket = loadedStore.get(chatJid) ?? bucket;
             // From what is left, not from the limit: one message per chat,
             // polls and held chats can keep the store over it.
-            instanceCheckAt = inMemory + MiawClient.trimThreshold(perInstance);
+            instanceCheckAt = inMemory + trimThreshold(perInstance);
           }
         },
       });
       if (!isStore) return;
 
-      const loadedIndex = new Map<string, Map<string, number>>();
-      let loadedMessages = 0;
-      for (const [jid, messages] of loadedStore) {
-        loadedIndex.set(jid, this.buildMessageIdIndex(messages));
-        loadedMessages += messages.length;
-      }
-
-      this.messagesStore = loadedStore;
-      this.messageIdIndex = loadedIndex;
-      this.storedMessageCount = loadedMessages;
-      if (perInstance > 0 && loadedMessages > MiawClient.trimThreshold(perInstance)) {
-        this.trimStoredMessages(perInstance);
-      }
-
-      let totalMessages = 0;
-      for (const messages of this.messagesStore.values()) {
-        totalMessages += messages.length;
-      }
-      this.storedMessageCount = totalMessages;
-      this.logger.info(`Loaded ${totalMessages} messages across ${this.messagesStore.size} chats from disk`);
+      const totalMessages = store.load(loadedStore);
+      this.logger.info(`Loaded ${totalMessages} messages across ${loadedStore.size} chats from disk`);
 
       const dropped = readMessages - totalMessages;
       if (dropped > 0) {
@@ -4850,32 +4791,42 @@ export class MiawClient extends EventEmitter {
    * @returns Map of JID to message count
    */
   getMessageCounts(): Map<string, number> {
-    const counts = new Map<string, number>();
-    for (const [jid, messages] of this.messagesStore.entries()) {
-      counts.set(
-        jid,
-        messages.filter((message) => !this.isPlaceholder(message)).length
-      );
-    }
-    return counts;
+    return this.messageStore.counts();
   }
 
   /**
-   * Get chat messages from the in-memory store
+   * Get chat messages from the message store
    * Note: Messages are populated via Baileys store history sync
+   *
+   * Without options: what the store keeps in memory for the chat, in stored
+   * order. With options: one page of the whole store, oldest first, and a
+   * `nextCursor` for the older messages while there are any.
    * @param jidOrPhone - Chat JID or phone number
+   * @param options - `limit` (clamped to 1..500, default 50) and `before`
    * @returns FetchChatMessagesResult with list of messages
    */
-  async getChatMessages(jidOrPhone: string): Promise<FetchChatMessagesResult> {
+  async getChatMessages(
+    jidOrPhone: string,
+    options?: FetchChatMessagesOptions
+  ): Promise<FetchChatMessagesResult> {
     try {
       const jid = MessageHandler.formatPhoneToJid(jidOrPhone);
-      const messages = this.messagesStore.get(jid) || [];
+      if (!options) {
+        return {
+          success: true,
+          messages: this.messageStore.list(jid).map((message) => ({ ...message })),
+        };
+      }
 
+      const requested = Number.isFinite(options.limit)
+        ? Math.trunc(options.limit as number)
+        : MiawClient.MESSAGE_PAGE_DEFAULT;
+      const limit = Math.min(MiawClient.MESSAGE_PAGE_MAX, Math.max(1, requested));
+      const page = this.messageStore.page(jid, { limit, before: options.before });
       return {
         success: true,
-        messages: messages
-          .filter((message) => !this.isPlaceholder(message))
-          .map((message) => ({ ...message })),
+        messages: page.messages.map((message) => ({ ...message })),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       };
     } catch (error) {
       this.logger.error("Failed to get chat messages:", error);
@@ -4884,6 +4835,25 @@ export class MiawClient extends EventEmitter {
         error: (error as Error).message,
       };
     }
+  }
+
+  /**
+   * A stored message by id, from the whole store (not only what is in memory).
+   * @param id - Message id
+   * @param chatJidOrPhone - Only a message of this chat, or of its @lid alias
+   * @returns A shallow copy, or undefined when it is not stored
+   */
+  getStoredMessage(id: string, chatJidOrPhone?: string): MiawMessage | undefined {
+    if (!id) return undefined;
+    const matches = this.messageStore.findMessages({ id });
+    let match: (typeof matches)[number] | undefined = matches[0];
+    if (chatJidOrPhone !== undefined) {
+      const jid = MessageHandler.formatPhoneToJid(chatJidOrPhone);
+      match =
+        matches.find((candidate) => candidate.chatJid === jid) ??
+        matches.find((candidate) => this.mayBelongToChat(candidate.chatJid, jid));
+    }
+    return match ? { ...match.message } : undefined;
   }
 
   /**
@@ -4912,43 +4882,32 @@ export class MiawClient extends EventEmitter {
       }
 
       const jid = MessageHandler.formatPhoneToJid(jidOrPhone);
-      const messages = this.messagesStore.get(jid) || [];
 
       let msgKey: any;
       let msgTimestamp: any;
       if (anchor) {
         // The stored key is the one WhatsApp knows; the chat's own messages
         // may sit in an @lid bucket, so those that can be this chat are searched.
-        const isAnchor = (msg: MiawMessage) => msg.id === anchor.id && msg.fromMe === anchor.fromMe && msg.raw?.key;
-        let stored = messages.find(isAnchor);
-        if (!stored) {
-          for (const [bucketJid, bucket] of this.messagesStore) {
-            if (!this.mayBelongToChat(bucketJid, jid)) continue;
-            stored = bucket.find(isAnchor);
-            if (stored) break;
-          }
-        }
+        const matches = this.messageStore
+          .findMessages({ id: anchor.id, fromMe: anchor.fromMe })
+          .filter((match) => match.message.raw?.key);
+        const stored = (
+          matches.find((match) => match.chatJid === jid) ??
+          matches.find((match) => this.mayBelongToChat(match.chatJid, jid))
+        )?.message;
         // Not stored: WhatsApp answers a key it knows by id and fromMe, with
         // either form of the chat's jid and a timestamp that is only close.
         msgKey = stored?.raw.key ?? { remoteJid: jid, id: anchor.id, fromMe: anchor.fromMe };
         // A stored timestamp read back from the store file may not be a number.
         msgTimestamp = Number(stored?.raw.messageTimestamp) || anchor.timestamp;
       } else {
-        if (messages.length === 0) {
+        if (!this.messageStore.newest(jid)) {
           return { success: false, error: "No messages in store to paginate from. Send or receive a message first." };
         }
 
         // Find the oldest message (messages are stored newest first after history sync)
         // We need the raw Baileys message for the key and timestamp
-        let oldestMessage: MiawMessage | null = null;
-        let oldestTimestamp = Infinity;
-
-        for (const msg of messages) {
-          if (msg.timestamp < oldestTimestamp) {
-            oldestTimestamp = msg.timestamp;
-            oldestMessage = msg;
-          }
-        }
+        const oldestMessage = this.messageStore.oldest(jid);
 
         if (!oldestMessage || !oldestMessage.raw) {
           return { success: false, error: "Cannot find message with raw data for pagination cursor." };
@@ -4965,7 +4924,7 @@ export class MiawClient extends EventEmitter {
       // Clamp count to max 50
       const fetchCount = Math.min(count, 50);
 
-      this.logger.debug(`Fetching ${fetchCount} older messages for ${jid} (current: ${messages.length})`);
+      this.logger.debug(`Fetching ${fetchCount} older messages for ${jid} (current: ${this.messageStore.list(jid).length})`);
 
       // Call Baileys fetchMessageHistory
       const sessionId = await this.socket.fetchMessageHistory(
@@ -5422,13 +5381,12 @@ export class MiawClient extends EventEmitter {
 
   /**
    * Last-message list for a chat, required by archive/clear/delete/markRead
-   * chatModify operations. Derived from the in-memory messagesStore; returns
+   * chatModify operations. Derived from the in-memory messageStore; returns
    * an empty list (with a debug note) if no message has been stored yet, in
    * which case those operations are less reliable.
    */
   private getLastMessages(jid: string): LastMessageList {
-    const msgs = this.messagesStore.get(jid);
-    const last = msgs && msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
+    const last = this.messageStore.newest(jid);
     if (!last?.raw?.key) {
       if (this.options.debug) {
         this.logger.debug(
@@ -8590,6 +8548,7 @@ export class MiawClient extends EventEmitter {
       autoReconnect: this.options.autoReconnect,
       maxReconnectAttempts: this.options.maxReconnectAttempts,
       reconnectDelay: this.options.reconnectDelay,
+      messageRetentionDays: this.options.messageRetentionDays,
     };
   }
 
@@ -8601,9 +8560,14 @@ export class MiawClient extends EventEmitter {
    * routed through enableDebug()/disableDebug() so the logger, the socket
    * logger and the libsignal console filter stay in step.
    *
+   * @throws RangeError when `messageRetentionDays` is not a whole number >= 0;
+   *   nothing is changed then.
    * @returns The full set of runtime options after the change.
    */
   setRuntimeOptions(patch: Partial<RuntimeOptions>): RuntimeOptions {
+    if (patch.messageRetentionDays !== undefined) {
+      void this.setMessageRetentionDays(patch.messageRetentionDays);
+    }
     if (patch.autoReconnect !== undefined) {
       this.options.autoReconnect = patch.autoReconnect;
     }

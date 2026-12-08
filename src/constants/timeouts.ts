@@ -62,6 +62,9 @@ export const TIMEOUTS = {
   /** How long older messages loaded on request stay in a chat that is over its limit (2 minutes) */
   LOADED_HISTORY_HOLD: 120_000,
 
+  /** How often the sqlite message store drops what is past its retention (1 hour) */
+  MESSAGE_RETENTION_INTERVAL: 3_600_000,
+
   /** Longest a message upsert waits for the previous one to keep arrival order (5 seconds) */
   MESSAGE_UPSERT_ORDER_WAIT: 5_000,
 } as const;

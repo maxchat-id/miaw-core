@@ -111,8 +111,8 @@ function makeClient(options: object = {}): {
   jest.spyOn(client, "saveLidMappingsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveChatsToFile").mockImplementation(() => {});
   jest.spyOn(client, "saveContactsToFile").mockImplementation(() => {});
-  client.messagesStore.clear();
-  client.messageIdIndex.clear();
+  client.messageStore.chats.clear();
+  client.messageStore.idIndex.clear();
 
   const handlers: Record<string, (arg: any) => any> = {};
   client.socket = {
@@ -442,11 +442,11 @@ describe("message limit per chat", () => {
     for (let index = 1; index <= 22; index++) {
       await emitUpsert(textMsg(`M${index}`, GROUP_A, 1000 + index));
     }
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(22);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(22);
 
     await emitUpsert(textMsg("M23", GROUP_A, 1023));
 
-    const bucket = client.messagesStore.get(GROUP_A);
+    const bucket = client.messageStore.chats.get(GROUP_A);
     expect(bucket).toHaveLength(20);
     expect(bucket[0].id).toBe("M4");
     expect(bucket[19].id).toBe("M23");
@@ -460,13 +460,13 @@ describe("message limit per chat", () => {
       await emitUpsert(textMsg(`M${index}`, GROUP_A, 1000 + index));
     }
 
-    expect(client.storedMessageIndex(GROUP_A, "M4")).toBe(0);
-    expect(client.storedMessageIndex(GROUP_A, "M23")).toBe(19);
-    expect(client.storedMessageIndex(GROUP_A, "M1")).toBeUndefined();
+    expect(client.messageStore.indexOf(GROUP_A, "M4")).toBe(0);
+    expect(client.messageStore.indexOf(GROUP_A, "M23")).toBe(19);
+    expect(client.messageStore.indexOf(GROUP_A, "M1")).toBeUndefined();
 
     // A kept message is still a duplicate; nothing new is emitted for it.
     await emitUpsert(textMsg("M23", GROUP_A, 1023));
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(20);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(20);
     expect(emitted).toHaveLength(23);
   });
 
@@ -481,7 +481,7 @@ describe("message limit per chat", () => {
       Array.from({ length: 100 }, (_, index) => textMsg(`OLD-${index}`, GROUP_A, 100 + index))
     );
 
-    const bucket = client.messagesStore.get(GROUP_A);
+    const bucket = client.messageStore.chats.get(GROUP_A);
     expect(bucket.length).toBeLessThanOrEqual(22);
     expect(ids(bucket).filter((id) => id.startsWith("LIVE-"))).toHaveLength(20);
   });
@@ -507,7 +507,7 @@ describe("message limit per chat", () => {
       await emitUpsert(textMsg(`M${index}`, GROUP_A, 1000 + index));
     }
 
-    const bucket = client.messagesStore.get(GROUP_A);
+    const bucket = client.messageStore.chats.get(GROUP_A);
     expect(bucket.length).toBeLessThanOrEqual(12);
     expect(bucket[0].id).toBe("POLL");
 
@@ -521,7 +521,7 @@ describe("message limit per chat", () => {
     for (let index = 1; index <= 700; index++) {
       await emitUpsert(textMsg(`M${index}`, GROUP_A, 1000 + index));
     }
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(700);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(700);
   });
 });
 
@@ -556,7 +556,7 @@ describe("older messages loaded on request", () => {
     // A live message a moment later does not take them away either.
     await jest.advanceTimersByTimeAsync(5_000);
     await emitUpsert(textMsg("LIVE-21", GROUP_A, 5021));
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(71);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(71);
   });
 
   it("are trimmed again once the hold is over", async () => {
@@ -570,7 +570,7 @@ describe("older messages loaded on request", () => {
     await jest.advanceTimersByTimeAsync(120_000);
     await emitUpsert(textMsg("LIVE-21", GROUP_A, 5021));
 
-    const bucket = client.messagesStore.get(GROUP_A);
+    const bucket = client.messageStore.chats.get(GROUP_A);
     expect(bucket).toHaveLength(20);
     expect(ids(bucket)).toEqual(Array.from({ length: 20 }, (_, index) => `LIVE-${index + 2}`));
   });
@@ -584,9 +584,9 @@ describe("older messages loaded on request", () => {
 
     answer(50, 100);
 
-    expect(ids(client.messagesStore.get(GROUP_A)).filter((id) => id.startsWith("OLD-"))).toHaveLength(50);
+    expect(ids(client.messageStore.chats.get(GROUP_A)).filter((id) => id.startsWith("OLD-"))).toHaveLength(50);
     // Nor do they push out the messages of another chat.
-    expect(client.messagesStore.get(GROUP_B)).toHaveLength(20);
+    expect(client.messageStore.chats.get(GROUP_B)).toHaveLength(20);
 
     // Once the hold is over they are the oldest of the instance and go first.
     await jest.advanceTimersByTimeAsync(120_000);
@@ -595,8 +595,8 @@ describe("older messages loaded on request", () => {
       textMsg("LIVE-22", GROUP_B, 5022),
       textMsg("LIVE-23", GROUP_B, 5023)
     );
-    expect(ids(client.messagesStore.get(GROUP_A))).toEqual(["OLD-149"]);
-    const live = ids(client.messagesStore.get(GROUP_B));
+    expect(ids(client.messageStore.chats.get(GROUP_A))).toEqual(["OLD-149"]);
+    const live = ids(client.messageStore.chats.get(GROUP_B));
     expect(live.length).toBeLessThanOrEqual(21);
     expect(live[live.length - 1]).toBe("LIVE-23");
   });
@@ -630,11 +630,11 @@ describe("message limit per instance", () => {
 
     // 23 stored is a tenth over 20: back to 20. DM-1 goes first, DM-2 stays
     // as the newest of its chat, then the oldest of the group.
-    expect(ids(client.messagesStore.get(CHAT_A))).toEqual(["DM-2"]);
-    const group = client.messagesStore.get(GROUP_A);
+    expect(ids(client.messageStore.chats.get(CHAT_A))).toEqual(["DM-2"]);
+    const group = client.messageStore.chats.get(GROUP_A);
     expect(group).toHaveLength(19);
     expect(group[0].id).toBe("G3");
-    expect(client.storedMessageIndex(GROUP_A, "G21")).toBe(18);
+    expect(client.messageStore.indexOf(GROUP_A, "G21")).toBe(18);
   });
 
   it("stays bounded under a long flood across many chats", async () => {
@@ -646,11 +646,11 @@ describe("message limit per instance", () => {
     }
 
     let total = 0;
-    for (const bucket of client.messagesStore.values()) total += bucket.length;
+    for (const bucket of client.messageStore.chats.values()) total += bucket.length;
     expect(total).toBeLessThanOrEqual(220);
-    expect(client.messagesStore.size).toBe(40);
+    expect(client.messageStore.chats.size).toBe(40);
     // The newest message of the flood is there.
-    expect(client.storedMessageIndex("120363000000000039@g.us", "F4999")).toBeDefined();
+    expect(client.messageStore.indexOf("120363000000000039@g.us", "F4999")).toBeDefined();
   });
 
   it("keeps one message per chat even when there are more chats than the limit", async () => {
@@ -660,8 +660,8 @@ describe("message limit per instance", () => {
       await emitUpsert(textMsg(`A${index}`, `62811000${index.toString().padStart(4, "0")}@s.whatsapp.net`, 1000 + index));
     }
 
-    expect(client.messagesStore.size).toBe(30);
-    for (const bucket of client.messagesStore.values()) {
+    expect(client.messageStore.chats.size).toBe(30);
+    for (const bucket of client.messageStore.chats.values()) {
       expect(bucket).toHaveLength(1);
     }
   });
@@ -673,7 +673,7 @@ describe("stored media messages", () => {
 
     await emitUpsert(imageMsg("IMG", CHAT_A, 1000));
 
-    const kept = client.messagesStore.get(CHAT_A)[0];
+    const kept = client.messageStore.chats.get(CHAT_A)[0];
     expect(kept.raw.message.imageMessage.jpegThumbnail).toBeUndefined();
     expect(kept.raw.message.imageMessage.contextInfo.quotedMessage.videoMessage.jpegThumbnail).toBeUndefined();
     // What a download or a quote needs is still there.
@@ -689,7 +689,7 @@ describe("stored media messages", () => {
 
     await emitUpsert(imageMsg("IMG", CHAT_A, 1000));
 
-    expect(client.messagesStore.get(CHAT_A)[0].raw.message.imageMessage.jpegThumbnail).toHaveLength(4000);
+    expect(client.messageStore.chats.get(CHAT_A)[0].raw.message.imageMessage.jpegThumbnail).toHaveLength(4000);
   });
 });
 
@@ -740,16 +740,16 @@ describe("loading a store file that is over the limits", () => {
     client.loadMessagesFromFile();
 
     // Cut to 100 whenever it got a tenth over while reading, like a live chat.
-    const group = client.messagesStore.get(GROUP_A);
+    const group = client.messageStore.chats.get(GROUP_A);
     expect(group.length).toBeGreaterThanOrEqual(100);
     expect(group.length).toBeLessThanOrEqual(110);
     expect(group[group.length - 1].id).toBe("001-2999");
     expect(group[0].id).toBe(`001-${3000 - group.length}`);
-    expect(client.messagesStore.get(GROUP_B)).toHaveLength(group.length);
-    expect(ids(client.messagesStore.get(CHAT_A))).toEqual(["DM"]);
-    expect(client.storedMessageIndex(GROUP_A, "001-2999")).toBe(group.length - 1);
-    expect(client.storedMessageIndex(GROUP_A, "001-0")).toBeUndefined();
-    expect(client.storedMessageCount).toBe(2 * group.length + 1);
+    expect(client.messageStore.chats.get(GROUP_B)).toHaveLength(group.length);
+    expect(ids(client.messageStore.chats.get(CHAT_A))).toEqual(["DM"]);
+    expect(client.messageStore.indexOf(GROUP_A, "001-2999")).toBe(group.length - 1);
+    expect(client.messageStore.indexOf(GROUP_A, "001-0")).toBeUndefined();
+    expect(client.messageStore.count).toBe(2 * group.length + 1);
   });
 
   it("loads a store this client wrote itself as it is", async () => {
@@ -764,7 +764,7 @@ describe("loading a store file that is over the limits", () => {
     const save = jest.spyOn(client, "saveMessagesToFile");
     client.loadMessagesFromFile();
 
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(108);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(108);
     expect(save).not.toHaveBeenCalled();
     expect(existsSync(untrimmedPath())).toBe(false);
     expect(readFileSync(messagesPath(), "utf8")).toBe(written);
@@ -778,11 +778,11 @@ describe("loading a store file that is over the limits", () => {
     client.loadMessagesFromFile();
 
     let total = 0;
-    for (const bucket of client.messagesStore.values()) total += bucket.length;
+    for (const bucket of client.messageStore.chats.values()) total += bucket.length;
     expect(total).toBe(101);
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(50);
-    expect(client.messagesStore.get(GROUP_B)).toHaveLength(50);
-    expect(ids(client.messagesStore.get(CHAT_A))).toEqual(["DM"]);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(50);
+    expect(client.messageStore.chats.get(GROUP_B)).toHaveLength(50);
+    expect(ids(client.messageStore.chats.get(CHAT_A))).toEqual(["DM"]);
   });
 
   it("applies the instance limit to a file of many chats that are each within their own", () => {
@@ -807,29 +807,29 @@ describe("loading a store file that is over the limits", () => {
     client.loadMessagesFromFile();
 
     let total = 0;
-    for (const [jid, bucket] of client.messagesStore) {
+    for (const [jid, bucket] of client.messageStore.chats) {
       total += bucket.length;
       // Read in pieces, the instance limit leaves the same messages (and may
       // leave a tenth more, like a running store).
       expect(ids(bucket)).toEqual(expect.arrayContaining(ids(expected.get(jid))));
-      expect(client.storedMessageIndex(jid, bucket[0].id)).toBe(0);
+      expect(client.messageStore.indexOf(jid, bucket[0].id)).toBe(0);
     }
-    expect(client.messagesStore.size).toBe(60);
+    expect(client.messageStore.chats.size).toBe(60);
     expect(total).toBeGreaterThanOrEqual(100);
     expect(total).toBeLessThanOrEqual(110);
-    expect(client.storedMessageCount).toBe(total);
+    expect(client.messageStore.count).toBe(total);
   });
 
   it("leaves a chat that is held for loaded history untrimmed when the store is read again", () => {
     writeLegacyStore(300);
     const client = diskClient({ maxMessagesPerChat: 100 });
     jest.spyOn(client, "saveMessagesToFile").mockImplementation(() => {});
-    client.holdMessageTrim(GROUP_A);
+    client.messageStore.hold(GROUP_A);
 
     client.loadMessagesFromFile();
 
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(300);
-    expect(client.messagesStore.get(GROUP_B).length).toBeLessThanOrEqual(110);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(300);
+    expect(client.messageStore.chats.get(GROUP_B).length).toBeLessThanOrEqual(110);
   });
 
   it("writes the trimmed store back and keeps the file it replaced", async () => {
@@ -843,7 +843,7 @@ describe("loading a store file that is over the limits", () => {
     const rewritten = readFileSync(messagesPath(), "utf8");
     expect(rewritten.length).toBeLessThan(legacy.length / 10);
     const reparsed = JSON.parse(rewritten);
-    const kept = client.messagesStore.get(GROUP_A).length;
+    const kept = client.messageStore.chats.get(GROUP_A).length;
     expect(kept).toBeLessThanOrEqual(110);
     expect(reparsed[GROUP_A]).toHaveLength(kept);
     expect(reparsed[GROUP_B]).toHaveLength(kept);
@@ -855,7 +855,7 @@ describe("loading a store file that is over the limits", () => {
     const next = diskClient({ maxMessagesPerChat: 100 });
     const save = jest.spyOn(next, "saveMessagesToFile");
     next.loadMessagesFromFile();
-    expect(next.messagesStore.get(GROUP_A)).toHaveLength(kept);
+    expect(next.messageStore.chats.get(GROUP_A)).toHaveLength(kept);
     expect(save).not.toHaveBeenCalled();
     expect(statSync(messagesPath()).mtimeMs).toBe(before);
     expect(readFileSync(untrimmedPath(), "utf8")).toBe(legacy);
@@ -879,7 +879,7 @@ describe("loading a store file that is over the limits", () => {
 
     client.loadMessagesFromFile();
 
-    expect(client.messagesStore.get(GROUP_A)).toHaveLength(50);
+    expect(client.messageStore.chats.get(GROUP_A)).toHaveLength(50);
     expect(save).not.toHaveBeenCalled();
     expect(existsSync(untrimmedPath())).toBe(false);
     expect(client.currentMessageRevision).toBe(0);
@@ -898,7 +898,7 @@ describe("loading a store file that is over the limits", () => {
 
     client.loadMessagesFromFile();
 
-    const kept = client.messagesStore.get(CHAT_A)[0];
+    const kept = client.messageStore.chats.get(CHAT_A)[0];
     expect(kept.raw.message.imageMessage.jpegThumbnail).toBeUndefined();
     expect(kept.raw.message.imageMessage.mimetype).toBe("image/jpeg");
     expect(kept.raw.key.id).toBe("IMG");

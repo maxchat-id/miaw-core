@@ -322,7 +322,7 @@ npx miaw-cli get messages 6281234567890@s.whatsapp.net
 # Get messages from group
 npx miaw-cli get messages 1234567890@g.us
 
-# Limit results
+# Newest 10 of the whole store (not only the ones in memory); 1..500
 npx miaw-cli get messages 6281234567890@s.whatsapp.net --limit 10
 
 # JSON output

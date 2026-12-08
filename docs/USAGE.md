@@ -123,6 +123,59 @@ const client = new MiawClient({
 | `proxy`                | `string \| ProxyConfig` | _none_ | Proxy URL or config object (see [Proxy Support](#proxy-support)) |
 | `agent`                | `Agent`   | _none_         | Custom WebSocket agent (advanced, overrides proxy)  |
 | `fetchAgent`           | `unknown` | _none_         | Custom fetch dispatcher (advanced, overrides proxy) |
+| `messageStore`         | `"memory" \| "sqlite"` | `"memory"` | Where messages are stored (see [Message Store](#message-store)) |
+| `messageRetentionDays` | `number`  | `90`           | Days the `sqlite` store keeps a message; `0` keeps all |
+| `maxMessagesPerChat`   | `number`  | `500`          | Newest messages kept per chat (`sqlite`: in its memory cache) |
+| `maxStoredMessages`    | `number`  | `10000`        | Messages kept per instance (`sqlite`: in its memory cache) |
+
+### Message Store
+
+Every received and sent message is stored, so it can be quoted, edited,
+deleted, reacted to or read back later.
+
+- **`memory`** (default): messages stay in memory and are checkpointed to
+  `{sessionPath}/{instanceId}/messages.json`. Only the newest
+  `maxMessagesPerChat` per chat and `maxStoredMessages` per instance are kept.
+- **`sqlite`**: every message is written to
+  `{sessionPath}/{instanceId}/messages.db` (WAL mode, one file per instance).
+  The limits above only bound the in-memory cache in front of it, so older
+  messages stay readable while memory stays flat. Needs Node.js >= 22.13
+  (`node:sqlite`); on older Node the constructor throws
+  `MessageStoreUnavailableError`.
+
+```typescript
+const client = new MiawClient({
+  instanceId: "bot",
+  messageStore: "sqlite",
+  messageRetentionDays: 30, // default 90; 0 keeps every message
+});
+
+// Change retention while running; the next hourly pass uses it
+await client.setMessageRetentionDays(14);
+// or: client.setRuntimeOptions({ messageRetentionDays: 14 });
+```
+
+`sqlite` behaviour worth knowing:
+
+- **Retention:** messages older than `messageRetentionDays` are deleted when
+  the store opens and every hour after, in chunks, followed by an incremental
+  vacuum.
+- **First start after `memory`:** `messages.json` and
+  `messages.json.untrimmed` are imported (both, without duplicates) in
+  batches of 1000 before the socket opens; at most two instances import at
+  once per process. The files are left in place, so switching back to
+  `memory` still loads them. An interrupted import resumes on the next
+  `connect()`; a changed file is imported again.
+- **Restart:** the memory cache is filled from the database before the socket
+  opens (newest `maxMessagesPerChat` per chat, `maxStoredMessages` in all).
+- **Lifecycle:** the database stays open across `disconnect()`, closes on
+  `dispose()`, and is deleted (with `-wal` / `-shm`) on `logout()` and
+  `clearSession()`.
+- **Errors:** a database that cannot be opened stops `connect()` without
+  reconnecting and emits `error` with code `MESSAGE_STORE_UNAVAILABLE`. A
+  failed write keeps the message in memory (up to 10000 per instance) and
+  retries it with the next write; the first failure emits `error` with code
+  `MESSAGE_STORE_WRITE_FAILED`. The `message` event is emitted once either way.
 
 ## Authentication
 
@@ -1171,7 +1224,7 @@ if (result.success) {
 ### Get Chat Messages
 
 ```typescript
-// Get messages for a specific chat
+// Without options: the messages held in memory for the chat
 const result = await client.getChatMessages("6281234567890");
 if (result.success) {
   console.log(`Found ${result.messages?.length} messages`);
@@ -1180,7 +1233,20 @@ if (result.success) {
   });
 }
 
-// Load older messages (pagination)
+// Page through every stored message (both stores), 1..500 per page (default 50).
+// Each page holds the newest messages older than `before`, oldest first.
+let before: string | undefined;
+do {
+  const page = await client.getChatMessages("6281234567890", { limit: 100, before });
+  if (!page.success) break;
+  page.messages?.forEach((msg) => console.log(msg.id));
+  before = page.nextCursor; // undefined on the last page
+} while (before);
+
+// One stored message by id, from the whole store (a copy; optional chat filter)
+const stored = client.getStoredMessage("3EB0ABC123", "6281234567890");
+
+// Load older messages from WhatsApp into the store
 const moreResult = await client.loadMoreMessages(
   "6281234567890",
   50, // count (max 50)

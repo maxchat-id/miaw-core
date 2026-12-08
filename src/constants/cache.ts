@@ -17,6 +17,8 @@ export const CACHE_CONFIG = {
   MESSAGES_MAX_PER_CHAT: 500,
   /** Messages kept per instance across all its chats (`maxStoredMessages`) */
   MESSAGES_MAX_PER_INSTANCE: 10_000,
+  /** Days a message stays in the sqlite store (`messageRetentionDays`) */
+  MESSAGE_RETENTION_DAYS: 90,
   /**
    * How far over its limit a chat or an instance may go before it is cut back
    * (a tenth), so a busy chat is trimmed once in a while and not per message

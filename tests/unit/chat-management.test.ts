@@ -47,7 +47,7 @@ describe("v1.7.0 chat management", () => {
     it("archiveChat sends { archive:true, lastMessages } with the stored last message", async () => {
       const client = makeConnectedClient();
       const key = { id: "M1", remoteJid: JID, fromMe: false };
-      client.messagesStore.set(JID, [
+      client.messageStore.chats.set(JID, [
         { id: "M1", timestamp: 1, raw: { key, messageTimestamp: 1710 } },
       ]);
 
@@ -56,6 +56,35 @@ describe("v1.7.0 chat management", () => {
       expect(res).toEqual({ success: true });
       expect(chatModifyMock).toHaveBeenCalledWith(
         { archive: true, lastMessages: [{ key, messageTimestamp: 1710 }] },
+        JID
+      );
+    });
+
+    it("archiveChat uses the newest message even when an older one was stored after it", async () => {
+      const client = makeConnectedClient();
+      const message = (id: string, timestamp: number) => ({
+        id,
+        from: JID,
+        fromMe: false,
+        type: "text",
+        text: id,
+        timestamp,
+        raw: { key: { id, remoteJid: JID, fromMe: false }, messageTimestamp: timestamp },
+      });
+      // Live messages, then an older page from Load Older; two share a second.
+      client.storeMessage(message("LIVE-1", 200), false);
+      client.storeMessage(message("LIVE-2", 200), false);
+      client.storeMessage(message("OLD", 100), false);
+
+      await client.archiveChat(JID);
+
+      expect(chatModifyMock).toHaveBeenCalledWith(
+        {
+          archive: true,
+          lastMessages: [
+            { key: { id: "LIVE-2", remoteJid: JID, fromMe: false }, messageTimestamp: 200 },
+          ],
+        },
         JID
       );
     });
@@ -110,7 +139,7 @@ describe("v1.7.0 chat management", () => {
   describe("markRead / clear / delete (need lastMessages)", () => {
     const seed = (client: any) => {
       const key = { id: "M1", remoteJid: JID, fromMe: false };
-      client.messagesStore.set(JID, [
+      client.messageStore.chats.set(JID, [
         { id: "M1", timestamp: 1, raw: { key, messageTimestamp: 99 } },
       ]);
       return key;
