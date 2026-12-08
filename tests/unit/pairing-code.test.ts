@@ -122,7 +122,7 @@ describe("pairing-code request timing (#24)", () => {
       "loadChatsFromFile",
       "loadMessagesFromFile",
     ]) {
-      jest.spyOn(c, loader).mockImplementation(() => true);
+      jest.spyOn(c, loader).mockImplementation(() => {});
     }
     jest.spyOn(c, "resolveWAVersion").mockResolvedValue([2, 2413, 1]);
     jest.spyOn(c, "resolveProxyAgents").mockResolvedValue(undefined);
