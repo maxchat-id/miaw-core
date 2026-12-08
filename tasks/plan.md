@@ -95,12 +95,15 @@ saat ini lolos (`-1 || 3000` → `-1`).
   mengerjakan hal yang sama, termasuk watchdog. Yang tidak ada di #19: pesan `(no QR issued)` masih salah
   (`MiawClient.ts:2178` di branch #19). Pilihan di sesi berikut: backport (cherry-pick) ke `fix/21` untuk base PROD,
   atau tutup #27 sebagai duplikat #19.
+- 2026-12-08 #27 **ditutup sebagai duplikat #19** (keputusan user): #27 rilis bersama #16 (tumpukan sqlite #16 → #19),
+  jadi tidak di-backport ke `fix/21`. Pesan `(no QR issued)` diperbaiki di `fix/19` (PR #20) `589a4c0`. Komentar
+  #27 7506283444. Addendum di bawah jadi arsip; R1–R6 tidak dikerjakan.
 
 ## Addendum: issue #27 (batas reconnect tercapai, state tertinggal `reconnecting`)
 
 Issue: https://github.com/maxchat-id/miaw-core/issues/27 (lihat komentar koreksi 7505560901). Masuk PR #23 atas
 keputusan user 2026-12-08 (opsi 2: tema sama dengan #21, kode bersebelahan, PR belum direview).
-Tier: **Full** (state machine reconnect). Status: **ditahan 2026-12-08, belum disetujui**: fix yang sama sudah ada di
+Tier: **Full** (state machine reconnect). Status: **ditutup 2026-12-08 sebagai duplikat #19** (tidak dikerjakan di sini; dulu ditahan): fix yang sama sudah ada di
 PR #20 (#19, base `feat/16-sqlite-message-store`): `a43bc87` (batas → `disconnected`, watchdog dilewati saat timer
 pending) + `bd5d4d5` (catch `connect()` → `reconnecting`/`disconnected`). Lihat Decisions log 2026-12-08. Cek silang: pi-review gagal
 (limit Codex) → tanpa outside coverage; reviewer in-host (Plan): 1 HIGH, 3 MEDIUM, 3 LOW, semua diverifikasi ke kode.

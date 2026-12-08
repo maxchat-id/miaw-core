@@ -1,6 +1,6 @@
 # HANDOFF — Issue #21: `maxReconnectAttempts: 0` menjadi `Infinity`
 
-> Trio aktif (tanpa suffix) sejak 2026-12-08: #21 + issue #27 (masuk PR #23). Diarsipkan 2026-12-07 sebagai `-21`,
+> Trio aktif (tanpa suffix) sejak 2026-12-08: #21 (+ issue #27, ditutup 2026-12-08 sebagai duplikat #19). Diarsipkan 2026-12-07 sebagai `-21`,
 > dibuka lagi 2026-12-08. Trio #24 diarsipkan di `fix/24-pairing-code-timing` (`tasks/HANDOFF-24.md`).
 
 Issue: https://github.com/maxchat-id/miaw-core/issues/21 · PR: https://github.com/maxchat-id/miaw-core/pull/23 + https://github.com/maxchat-id/miaw-api/pull/10
@@ -8,10 +8,13 @@ Delivery Desk: https://delivery.maxchat.dev/features/MC-643
 Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`)
 Branch: `fix/21-reconnect-attempts-zero` di core dan API, dari `origin/fix/bound-message-store` (core `e577cd2`, API `d05621e`), sudah di-push.
 
-## 1. Status (sesi 2026-12-08 selesai)
+## 1. Status (sesi 2026-12-08 kedua selesai)
 
-**#21 coding selesai** (tabel di bawah). **#27 (baru, masuk PR #23): plan ditulis, belum disetujui, lalu ditahan**
-karena PR #20 (#19) sudah memuat fix yang sama. Belum ada kode #27. Lihat §5.
+**#21 coding selesai** (tabel di bawah), menunggu core#17 / api#8. **#27 ditutup sebagai duplikat #19**
+(keputusan user: #27 rilis bersama #16, tumpukan sqlite #16 → #19). Tidak ada backport ke `fix/21`.
+Pesan pra-login `(no QR issued)` diperbaiki di `fix/19-store-connect-gaps` (PR #20) `589a4c0` (test merah → hijau,
+unit 32 suite / 632, build + lint hijau, di-push). Komentar #27 7506283444. Trio #19 dicatat di `6562d73` (di-push).
+Plan #21 status: tidak berubah (coding selesai, menunggu merge); plan.md §Addendum #27 = arsip.
 
 Sesi 2026-12-08 juga menutup sisa #24 di branch lain: MC-644, `lastQr` di api#11 (`d40e2cc`) + QA PASS (komentar
 #24 7505264303), issue #26 dan #27, arsip trio #24 (`0a38bf2`). Detail: `tasks/HANDOFF-24.md` di `fix/24`.
@@ -39,6 +42,14 @@ Core (`fix/21-reconnect-attempts-zero`):
 - `tasks/*`: trio #21 (arsip trio #19 di branch `fix/19-store-connect-gaps`, commit `8e17761`, belum di-push).
 - `tasks/plan.md`, `tasks/todo.md`, `tasks/HANDOFF.md` (2026-12-08): addendum plan #27, Phase 3, handoff ini.
 
+Sesi 2026-12-08 kedua (branch `fix/19-store-connect-gaps`, PR #20, bukan branch ini):
+- `src/client/MiawClient.ts:2178`: hapus `(no QR issued)` dari pesan batas pra-login (QR kedaluwarsa juga kena).
+- `tests/unit/reconnect-backoff.test.ts`: asersi teks pesan error batas pra-login.
+- `CHANGELOG.md` [Unreleased] Fixed: satu entri untuk pesan itu.
+- `tasks/{HANDOFF,plan,todo}-19.md`: catat penutupan #27 (`6562d73`).
+
+Sesi 2026-12-08 kedua (branch ini): `tasks/{HANDOFF,plan,todo}.md` saja: keputusan #27, status, langkah berikut.
+
 API (`fix/21-reconnect-attempts-zero`):
 - `src/schemas/index.ts:119`: create `clientOptions.reconnectDelay` dibatasi 100–600000, sama dengan PATCH runtime.
 - `test/unit/routes/v2-instances-connection.test.ts`: tolak 0/99/600001, terima 100 + `maxReconnectAttempts: 0`.
@@ -55,11 +66,13 @@ API (`fix/21-reconnect-attempts-zero`):
 - QA di worktree terisolasi (:3011), bukan :3001: dev-mis :3001 menjalankan stack sqlite #16/#19, dan base PROD
   akan menurunkan store.
 - Bug pairing code dipisah ke issue #24 (di luar scope, belum ada pemakai di MaxChat).
+- 2026-12-08: #27 ditutup sebagai duplikat #19, tanpa backport, karena #27 rilis bersama #16 (user). Pesan
+  `(no QR issued)` masuk PR #20. Pertanyaan ke user ditulis dalam Bahasa Indonesia (koreksi user, ada di memory).
 - Commit tanpa trailer `Co-Authored-By` (aturan global user).
 
 ## 4. Setengah jadi / known issues
 
-- **#27 setengah jadi (hanya plan)**: `tasks/plan.md` §Addendum. Root cause terbukti (probe, tidak di-commit):
+- **#27 selesai (ditutup, duplikat #19)**; plan.md §Addendum tinggal arsip. Catatan lama: Root cause terbukti (probe, tidak di-commit):
   cabang batas `scheduleReconnect()` (`MiawClient.ts:2111-2118` di branch ini) emit `error` tanpa ubah state →
   `reconnecting` tanpa timer sampai watchdog 30 s (`:2184`). Catch `connect()` (`:503-510`) tanpa `else` → tertahan
   `connecting` 30 s bila `autoReconnect: false` / `0`.
@@ -71,8 +84,9 @@ API (`fix/21-reconnect-attempts-zero`):
 - Tidak ada test merah. Tidak ada kode setengah jadi.
 - **Tanpa outside coverage**: `pi-review` belum pernah jalan untuk #21 (limit Codex). Buat ulang diff:
   `git diff e577cd2..HEAD -- . ':!tasks'` (core), `git diff d05621e..HEAD` (API).
-- `8e17761` (arsip trio #19) di branch `fix/19-store-connect-gaps` **belum di-push**; link `HANDOFF-19.md` /
-  `todo-19.md` di trio ini baru hidup setelah push.
+- `8e17761` (arsip trio #19) sudah ada di origin (dicek 2026-12-08); `589a4c0` (#27) di atasnya, juga sudah di-push.
+  Body PR #20 belum menyebut `589a4c0` / #27 (opsional diperbarui).
+- #27 ditutup dengan reason "not planned" (bukan label duplicate); komentar menjelaskan duplikat #19.
 - Pre-existing di base PROD, diperbaiki #19 (PR #20), bukan #21:
   - `MiawClient.ts:503-510`: catch `connect()` tidak mengubah state → tertahan `connecting` sampai watchdog 30 s;
     timer reconnect memanggil `connect()` yang keluar karena `connecting` → auto-reconnect mati setelah 1 attempt.
@@ -85,18 +99,14 @@ API (`fix/21-reconnect-attempts-zero`):
 
 ## 5. Berikutnya
 
-Tugas berikut: **putuskan nasib #27**, lalu lanjut menunggu core#17 / api#8 untuk #21.
+Tugas berikut: **sisa #21**, menunggu core#17 / api#8 merge.
 
-1. Baca `git show a43bc87 bd5d4d5` (fetch dulu: `git fetch origin fix/19-store-connect-gaps`) dan bandingkan dengan
-   §Fix di plan.md. Tanya user: (a) backport ke `fix/21` (base PROD) karena tumpukan sqlite #16/#19 belum ke
-   PROD, atau (b) tutup #27 sebagai duplikat #19 dengan komentar yang menautkan `a43bc87`. Rekomendasi: (a) bila
-   PROD tidak segera pindah ke #16; cek dulu ke user kapan #16 dirilis.
-2. Bila (a): revisi plan.md Addendum agar mengikuti bentuk #19 (`scheduleReconnect()` boolean, watchdog), minta
-   persetujuan user (keputusan HIGH `connectIfIdle` masih terbuka), lalu R1 test merah di
-   `tests/unit/reconnect-backoff.test.ts` (+ asersi state di `reconnect-options.test.ts:143-162`). Perhatikan
-   konflik saat #19 dan #21 kelak bertemu.
-3. Bila (b): komentar di #27, tutup; centang todo.md Phase 3. Lalu sisa #21: retarget #23 / api#10 setelah
-   core#17 / api#8 merge (`gh pr view 17 -R maxchat-id/miaw-core --json state,baseRefName`).
+1. Cek: `gh pr view 17 -R maxchat-id/miaw-core --json state,baseRefName` dan `gh pr view 8 -R maxchat-id/miaw-api --json state`.
+   Bila merge: retarget #23 / api#10 ke base baru, cek konflik, jalankan ulang unit + build + lint (§6).
+2. (opsional) ulang pi-review diff #21 bila limit Codex pulih (perintah diff di §4).
+3. Setelah merge: MC-643 step 4; tutup #21 manual setelah sampai `main`.
+4. Saat #19 (PR #20) dan #21 bertemu: konflik di `MiawClient.ts` (close handler, catch `connect()`,
+   `scheduleReconnect()`); ambil bentuk #19 (`scheduleReconnect()` boolean) + gerbang `willReconnectAfter()` #21.
 
 ## 6. Perintah test
 
