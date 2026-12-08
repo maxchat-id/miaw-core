@@ -2175,7 +2175,7 @@ export class MiawClient extends EventEmitter {
       if (this.reconnectTimer) return true;
       const message = this.isRegistered()
         ? "Max reconnection attempts reached"
-        : `Could not register with WhatsApp after ${this.reconnectAttempts} attempts (no QR issued)`;
+        : `Could not register with WhatsApp after ${this.reconnectAttempts} attempts`;
       this.logger.error(message);
       this.emit("error", new Error(message));
       return false;

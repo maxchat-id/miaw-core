@@ -91,6 +91,10 @@ describe("scheduleReconnect backoff + pre-login cap", () => {
     // The next call hits the cap: emit error, no further attempt, no reschedule.
     client.scheduleReconnect();
     expect(errorSpy).toHaveBeenCalledTimes(1);
+    // A QR left to expire was issued: the message must not claim otherwise (#27).
+    expect((errorSpy.mock.calls[0][0] as Error).message).toBe(
+      `Could not register with WhatsApp after ${THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS} attempts`
+    );
     expect(client.reconnectAttempts).toBe(
       THRESHOLDS.PRELOGIN_MAX_RECONNECT_ATTEMPTS
     );
