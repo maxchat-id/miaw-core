@@ -69,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The pre-login attempt-cap error no longer says `(no QR issued)`.** It is
   also raised when a QR was issued and left to expire; it now reads
   `Could not register with WhatsApp after N attempts`.
+- **Calling `connect()` while a QR code is on screen no longer opens a second
+  socket** ([#26](https://github.com/maxchat-id/miaw-core/issues/26)). In
+  `qr_required` it used to build a new WebSocket without closing the old one:
+  two connections for one session, and the old socket's handlers kept emitting
+  `qr` and connection events into the client. `connect()` now returns early in
+  `qr_required` and the current QR stays valid; the next QR still comes from
+  the same socket.
 
 ### Changed
 

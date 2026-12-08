@@ -515,6 +515,13 @@ export class MiawClient extends EventEmitter {
       return;
     }
 
+    // A QR is on screen: its socket is live. A new socket here would leave the
+    // old one open and still emitting into this client (issue #26).
+    if (this.connectionState === "qr_required") {
+      this.logger.info("QR already issued, skipping connect() call");
+      return;
+    }
+
     const connectionAttempt = ++this.connectionAttemptGeneration;
     this.pairingCodeRequested = false;
     const isCurrentAttempt = () =>
