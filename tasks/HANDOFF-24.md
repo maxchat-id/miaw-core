@@ -1,7 +1,7 @@
 # HANDOFF — Issue #24: pairing code diminta sebelum WebSocket terbuka
 
 Issue: https://github.com/maxchat-id/miaw-core/issues/24
-Plan: [plan.md](plan.md) · Todo: [todo.md](todo.md) · Sebelumnya: [HANDOFF-21.md](https://github.com/maxchat-id/miaw-core/blob/fix/21-reconnect-attempts-zero/tasks/HANDOFF-21.md) (branch `fix/21-reconnect-attempts-zero`)
+Plan: [plan-24.md](plan-24.md) · Todo: [todo-24.md](todo-24.md) · Sebelumnya: [HANDOFF-21.md](https://github.com/maxchat-id/miaw-core/blob/fix/21-reconnect-attempts-zero/tasks/HANDOFF-21.md) (branch `fix/21-reconnect-attempts-zero`)
 Branch: `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e577cd2`), di-push ke `origin`.
 
 ## 1. Status

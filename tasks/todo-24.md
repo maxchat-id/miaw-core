@@ -1,7 +1,7 @@
 # TODO — Issue #24 pairing code diminta sebelum WebSocket terbuka
 
 ## Phase 0 — Setup
-- [x] Plan disetujui user (A1–A4 di [plan.md](plan.md)), 2026-12-07
+- [x] Plan disetujui user (A1–A4 di [plan-24.md](plan-24.md)), 2026-12-07
 - [x] Branch `fix/24-pairing-code-timing` dari `origin/fix/bound-message-store` (`e577cd2`, tanpa upstream), 2026-12-07
 
 ## Phase 1 — Implement (tdd)

@@ -1,6 +1,6 @@
 # Plan — Issue #24: pairing code diminta sebelum WebSocket terbuka
 
-Issue: https://github.com/maxchat-id/miaw-core/issues/24 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
+Issue: https://github.com/maxchat-id/miaw-core/issues/24 · Todo: [todo-24.md](todo-24.md) · Handoff: [HANDOFF-24.md](HANDOFF-24.md)
 Asal: temuan QA #21. Sebelumnya: [HANDOFF-21.md](https://github.com/maxchat-id/miaw-core/blob/fix/21-reconnect-attempts-zero/tasks/HANDOFF-21.md) (branch `fix/21-reconnect-attempts-zero`).
 
 Status: **disetujui user** (A1–A4, 2026-12-07); T1–T3 selesai. Tier: Light (satu alur auth + test). Root cause: jelas dari
