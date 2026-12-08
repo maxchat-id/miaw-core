@@ -86,3 +86,85 @@ saat ini lolos (`-1 || 3000` → `-1`).
 - 2026-12-07 Review: pi-review gagal (limit Codex) → tanpa outside coverage; reviewer in-host dipakai sebagai cek tambahan.
 - 2026-12-07 QA di worktree terisolasi :3011, bukan :3001 (stack sqlite #16/#19 di dev-mis; base PROD menurunkan store).
 - 2026-12-07 Bug pairing code dipisah ke issue #24 (di luar scope #21).
+- 2026-12-08 #27 dimasukkan ke PR #23 (opsi 2 dari user: tema sama, kode bersebelahan, PR belum direview), bukan
+  trio/branch sendiri. Trio tetap bersuffix `-21` karena trio #24 menautkan `HANDOFF-21.md` lewat URL blob.
+- 2026-12-08 Cek silang plan #27: pi-review gagal (limit Codex); reviewer in-host (Plan): HIGH = jalur `connect()`
+  gagal kini langsung `disconnected` → poll `connectIfIdle` ~10 s memicu 1 percobaan/poll (dulu ~1/30 s). Usulan
+  terima + catat CHANGELOG; **belum diputuskan user**.
+- 2026-12-08 Plan #27 ditahan: `a43bc87` + `bd5d4d5` di `origin/fix/19-store-connect-gaps` (PR #20) sudah
+  mengerjakan hal yang sama, termasuk watchdog. Yang tidak ada di #19: pesan `(no QR issued)` masih salah
+  (`MiawClient.ts:2178` di branch #19). Pilihan di sesi berikut: backport (cherry-pick) ke `fix/21` untuk base PROD,
+  atau tutup #27 sebagai duplikat #19.
+
+## Addendum: issue #27 (batas reconnect tercapai, state tertinggal `reconnecting`)
+
+Issue: https://github.com/maxchat-id/miaw-core/issues/27 (lihat komentar koreksi 7505560901). Masuk PR #23 atas
+keputusan user 2026-12-08 (opsi 2: tema sama dengan #21, kode bersebelahan, PR belum direview).
+Tier: **Full** (state machine reconnect). Status: **ditahan 2026-12-08, belum disetujui**: fix yang sama sudah ada di
+PR #20 (#19, base `feat/16-sqlite-message-store`): `a43bc87` (batas → `disconnected`, watchdog dilewati saat timer
+pending) + `bd5d4d5` (catch `connect()` → `reconnecting`/`disconnected`). Lihat Decisions log 2026-12-08. Cek silang: pi-review gagal
+(limit Codex) → tanpa outside coverage; reviewer in-host (Plan): 1 HIGH, 3 MEDIUM, 3 LOW, semua diverifikasi ke kode.
+
+### Root cause (dibuktikan unit probe 2026-12-08)
+
+- `handleDisconnect()` (`MiawClient.ts:2027`) memasang `reconnecting` bila `willReconnectAfter()` (`:2014`) true.
+  `willReconnectAfter()` tidak melihat jumlah percobaan.
+- `scheduleReconnect()` (`:2078`), cabang batas tercapai (`:2111`): `logger.error` + `emit("error")` lalu `return`,
+  **tanpa** mengubah state. Tidak ada timer reconnect.
+- Watchdog (`startConnectionWatchdog()`, `:2184`) baru memasang `disconnected` setelah `stuckStateTimeout` (30 s).
+- Jalur kedua: `connect()` gagal (`:503-510`) → `scheduleReconnect()` di batas → state tertinggal `connecting`
+  sampai watchdog.
+- Pesan pra-login `... (no QR issued)` salah untuk QR yang dibiarkan habis (`timedOut`): QR sudah terbit.
+- Probe: `connection:reconnecting` → event `disconnected` → state `reconnecting` tanpa timer → 30 s →
+  `connection:disconnected`.
+
+### Fix (revisi setelah cek silang in-host 2026-12-08)
+
+1. Cabang batas `scheduleReconnect()` (`:2111`): `clearTimeout(this.reconnectTimer)` + `reconnectTimer = null`, lalu
+   `updateConnectionState("disconnected")`, **sebelum** `emit("error")`. `updateConnectionState` juga mematikan
+   watchdog. Timer dibersihkan karena callback timer (`:2138`) tidak pernah me-null-kan handle, dan `connect()` yang
+   gagal sesudah `registerSocketEvents()` bisa memanggil `scheduleReconnect()` dua kali dari satu percobaan.
+2. `connect()` catch (`:503-510`): `else this.updateConnectionState("disconnected")` bila tidak akan reconnect
+   (`autoReconnect: false` atau `maxReconnectAttempts: 0`). Sekarang state tertinggal `connecting` 30 s. Kelas bug
+   sama; `maxReconnectAttempts: 0` adalah fitur #21.
+3. Pesan pra-login: `Could not register with WhatsApp after N attempts` (hapus `(no QR issued)`). Tidak ada
+   kode/test/miaw-api yang mencocokkan string ini (grep 2026-12-08).
+4. Tidak mengubah `willReconnectAfter()`.
+
+### Impact analysis
+
+- Jalur close (QR habis, 428, dll.): status miaw-api sudah `disconnected` sejak event `disconnected`
+  (`InstanceManager.ts:536-538`), jadi `connectIfIdle` tidak berubah. Yang berubah: `connection: disconnected`
+  datang segera, bukan 30 s kemudian → `lastQr`/`lastPairingCode` kosong segera; dua webhook `disconnected`
+  (`:507` dan `:539`) kini berdempetan, sebelumnya berjarak 30 s. Jumlah webhook sama.
+- **Jalur `connect()` gagal (perubahan perilaku, perlu keputusan):** sekarang di batas, status tertahan
+  `connecting` 30 s, jadi `connectIfIdle` (poll dashboard ~10 s) diam. Sesudah fix status `disconnected`
+  segera; `reconnectAttempts` hanya direset saat `open` (`:678`), jadi tiap poll = satu `connect()` yang gagal
+  lalu langsung kena batas. Laju: sekitar 1 percobaan / 10 s selama halaman QR terbuka, dari sebelumnya ~1 / 30 s.
+  Kegagalan di jalur ini terjadi sebelum socket WhatsApp dibuat (auth dari disk, ambil versi WA Web, proxy),
+  bukan permintaan registrasi ke WhatsApp. Usulan: terima + catat di CHANGELOG.
+- Watchdog (pre-existing, di luar scope, follow-up #27): backoff percobaan ke-5 pra-login 48 s > `stuckStateTimeout`
+  30 s, jadi watchdog sudah membalik `reconnecting` → `disconnected` saat timer masih pending; `connectIfIdle`
+  bisa balapan dengan reconnect terjadwal (generation guard membatalkan yang lama).
+- `connect()` manual setelah batas: kena batas lagi pada close pertama (reset hanya saat `open`). Sama seperti
+  sekarang, di luar scope.
+- Disposed client: `scheduleReconnect()` sudah return lebih awal. 515: jalur fast-restart mereset `reconnectAttempts`
+  (`:2087-2090`), tidak pernah kena batas. `loggedOut` / `connectionReplaced` / `loggingOut`: tidak lewat sini.
+
+### Langkah
+
+- R1 Test merah (perluas test batas yang ada di `reconnect-backoff.test.ts:71-93`, bukan duplikat):
+  (a) batas pra-login lewat close `connection.update`: state `disconnected`, `connection: disconnected` sebelum
+      `error`, tidak ada timer; maju `stuckStateTimeout` → tidak ada event `connection` kedua;
+  (b) sesi terdaftar `maxReconnectAttempts: 2`: sama;
+  (c) `connect()` gagal di batas: `disconnected`, bukan `connecting`;
+  (d) timer pending saat batas → dibersihkan, `connect` tidak dipanggil;
+  (e) `connect()` gagal dengan `autoReconnect: false` dan dengan `maxReconnectAttempts: 0`
+      (`reconnect-options.test.ts:143-162` tambah asersi state) → `disconnected`;
+  (f) pesan pra-login tanpa `no QR issued`.
+- R2 Fix → unit penuh + build + lint hijau.
+- R3 CHANGELOG [Unreleased] Fixed (core).
+- R4 Review: pi-review diff (outside voice), self-review bila gagal.
+- R5 QA dev-mis :3011 (worktree terisolasi, tanpa HP): instance QR default dibiarkan tak di-scan sampai batas
+  (~6 siklus QR) → status + `qr-code` 404 segera saat batas, tanpa jeda 30 s.
+- R6 Push ke `fix/21-reconnect-attempts-zero`, update body PR #23 (+ "Closes #27"), komentar QA di #27.
