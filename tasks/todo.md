@@ -25,6 +25,6 @@
 
 ## Phase 3 — Issue #27 (batas reconnect, masuk PR #23)
 - [x] Issue #27 dibuat, lalu dikoreksi (watchdog 30 s, bukan macet selamanya), komentar 7505560901 (2026-12-08)
-- [x] Plan addendum di plan-21.md + cek silang in-host (pi gagal), 2026-12-08
+- [x] Plan addendum di plan.md + cek silang in-host (pi gagal), 2026-12-08
 - [ ] Putuskan: backport `a43bc87` + `bd5d4d5` (PR #20) ke `fix/21`, atau tutup #27 sebagai duplikat #19
-- [ ] Bila backport: R1–R6 di plan-21.md (sesuaikan ke kode #19), plus pesan `(no QR issued)`
+- [ ] Bila backport: R1–R6 di plan.md (sesuaikan ke kode #19), plus pesan `(no QR issued)`

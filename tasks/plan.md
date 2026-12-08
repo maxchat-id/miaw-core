@@ -1,6 +1,6 @@
 # Plan — Issue #21: `maxReconnectAttempts: 0` menjadi `Infinity`
 
-Issue: https://github.com/maxchat-id/miaw-core/issues/21 · Todo: [todo-21.md](todo-21.md) · Handoff: [HANDOFF-21.md](HANDOFF-21.md)
+Issue: https://github.com/maxchat-id/miaw-core/issues/21 · Todo: [todo.md](todo.md) · Handoff: [HANDOFF.md](HANDOFF.md)
 Asal: temuan R3 saat cross-check #19. Sebelumnya: [HANDOFF-19.md](https://github.com/maxchat-id/miaw-core/blob/fix/19-store-connect-gaps/tasks/HANDOFF-19.md) (branch `fix/19-store-connect-gaps`).
 
 Status: **coding selesai** 2026-12-07. T0–T5 + QA dev-mis PASS; PR core #23 + API maxchat-id/miaw-api#10
@@ -87,7 +87,7 @@ saat ini lolos (`-1 || 3000` → `-1`).
 - 2026-12-07 QA di worktree terisolasi :3011, bukan :3001 (stack sqlite #16/#19 di dev-mis; base PROD menurunkan store).
 - 2026-12-07 Bug pairing code dipisah ke issue #24 (di luar scope #21).
 - 2026-12-08 #27 dimasukkan ke PR #23 (opsi 2 dari user: tema sama, kode bersebelahan, PR belum direview), bukan
-  trio/branch sendiri. Trio tetap bersuffix `-21` karena trio #24 menautkan `HANDOFF-21.md` lewat URL blob.
+  trio/branch sendiri. Trio #21 jadi trio aktif tanpa suffix (aturan trio); link di trio #24 (`fix/24`) ikut diperbarui.
 - 2026-12-08 Cek silang plan #27: pi-review gagal (limit Codex); reviewer in-host (Plan): HIGH = jalur `connect()`
   gagal kini langsung `disconnected` → poll `connectIfIdle` ~10 s memicu 1 percobaan/poll (dulu ~1/30 s). Usulan
   terima + catat CHANGELOG; **belum diputuskan user**.
