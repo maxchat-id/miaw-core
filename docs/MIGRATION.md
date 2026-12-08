@@ -4,6 +4,7 @@ This guide helps you migrate between versions of Miaw Core.
 
 ## Table of Contents
 
+- [Unreleased: `maxReconnectAttempts: 0`](#unreleased-maxreconnectattempts-0)
 - [v1.4.0 to v1.4.1](#v140-to-v141)
 - [v1.1.x to v1.2.0](#v11x-to-v120)
 - [v1.0.x to v1.1.0](#v10x-to-v110)
@@ -11,6 +12,30 @@ This guide helps you migrate between versions of Miaw Core.
 - [v0.8.x to v0.9.0](#v08x-to-v090)
 - [v0.7.x to v0.8.0](#v07x-to-v080)
 - [Breaking Changes Summary](#breaking-changes-summary)
+
+---
+
+## Unreleased: `maxReconnectAttempts: 0`
+
+**Status:** Unreleased
+**Breaking Changes:** Yes, for callers that pass `maxReconnectAttempts: 0` ⚠️
+
+`maxReconnectAttempts: 0` used to become `Infinity` in the constructor, so the
+client retried for ever. It now means what it says: the client never reconnects
+on its own, the same as `autoReconnect: false`. That includes the restart
+WhatsApp asks for right after pairing, so a client that still has to pair needs
+at least one attempt.
+
+### Do I need to change anything?
+
+- You pass `0` and want the old unlimited retries: leave the option out (the
+  default is `Infinity`).
+- You pass `0` and meant "never": nothing to do.
+- You leave it out or pass a positive whole number: nothing changes.
+
+`reconnectDelay`, `stuckStateTimeout`, `qrGracePeriod`, `qrScanTimeout` and
+`connectionTimeout` now also fall back to their defaults for a negative number
+or `NaN`, as they already did for `0`.
 
 ---
 

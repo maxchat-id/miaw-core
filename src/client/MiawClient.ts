@@ -325,12 +325,16 @@ export class MiawClient extends EventEmitter {
       debug: options.debug || false,
       logger: logger,
       autoReconnect: options.autoReconnect !== false,
-      maxReconnectAttempts: options.maxReconnectAttempts || Infinity,
-      reconnectDelay: options.reconnectDelay || TIMEOUTS.RECONNECT_DELAY,
-      stuckStateTimeout: options.stuckStateTimeout || TIMEOUTS.STUCK_STATE,
-      qrGracePeriod: options.qrGracePeriod || TIMEOUTS.QR_GRACE_PERIOD,
-      qrScanTimeout: options.qrScanTimeout || TIMEOUTS.QR_SCAN_TIMEOUT,
-      connectionTimeout: options.connectionTimeout || TIMEOUTS.CONNECTION_TIMEOUT,
+      // `0` is a real value here ("never reconnect"), so `||` must not be used.
+      maxReconnectAttempts: MiawClient.messageLimit(options.maxReconnectAttempts, Infinity),
+      reconnectDelay: MiawClient.positiveMs(options.reconnectDelay, TIMEOUTS.RECONNECT_DELAY),
+      stuckStateTimeout: MiawClient.positiveMs(options.stuckStateTimeout, TIMEOUTS.STUCK_STATE),
+      qrGracePeriod: MiawClient.positiveMs(options.qrGracePeriod, TIMEOUTS.QR_GRACE_PERIOD),
+      qrScanTimeout: MiawClient.positiveMs(options.qrScanTimeout, TIMEOUTS.QR_SCAN_TIMEOUT),
+      connectionTimeout: MiawClient.positiveMs(
+        options.connectionTimeout,
+        TIMEOUTS.CONNECTION_TIMEOUT
+      ),
       syncFullHistory: options.syncFullHistory !== false,
       maxMessagesPerChat: MiawClient.messageLimit(
         options.maxMessagesPerChat,
@@ -472,11 +476,16 @@ export class MiawClient extends EventEmitter {
     return this.messageStore instanceof MemoryMessageStore ? this.messageStore : undefined;
   }
 
-  /** A message-store limit option: a whole number, `0` for no limit. */
+  /** A count option (store limits, reconnect attempts): a whole number >= 0. */
   private static messageLimit(value: number | undefined, fallback: number): number {
     return typeof value === "number" && Number.isInteger(value) && value >= 0
       ? value
       : fallback;
+  }
+
+  /** A timing option in ms: a positive number; `0`, negative or `NaN` mean the default. */
+  private static positiveMs(value: number | undefined, fallback: number): number {
+    return typeof value === "number" && value > 0 ? value : fallback;
   }
 
   /**
@@ -617,7 +626,7 @@ export class MiawClient extends EventEmitter {
       // Leave `connecting`: the scheduled retry must get past connect()'s
       // "already connecting" guard, and nothing may claim a retry that is not
       // scheduled.
-      const scheduled = this.options.autoReconnect && this.scheduleReconnect();
+      const scheduled = this.willReconnectAfter(undefined) && this.scheduleReconnect();
       this.updateConnectionState(scheduled ? "reconnecting" : "disconnected");
     }
   }
@@ -785,7 +794,7 @@ export class MiawClient extends EventEmitter {
         // Nothing scheduled after all (disposed meanwhile): not `reconnecting` then.
         if (
           shouldReconnect &&
-          this.options.autoReconnect &&
+          this.willReconnectAfter(statusCode) &&
           !this.scheduleReconnect(statusCode === DisconnectReason.restartRequired) &&
           this.connectionState === "reconnecting"
         ) {
@@ -2124,6 +2133,7 @@ export class MiawClient extends EventEmitter {
    */
   private willReconnectAfter(statusCode: number | undefined): boolean {
     if (!this.options.autoReconnect) return false;
+    if (this.options.maxReconnectAttempts === 0) return false;
     if (this.loggingOut) return false;
     if (statusCode === DisconnectReason.loggedOut) return false;
     if (statusCode === DisconnectReason.connectionReplaced) return false;
