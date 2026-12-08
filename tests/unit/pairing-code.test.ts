@@ -122,7 +122,7 @@ describe("pairing-code request timing (#24)", () => {
       "loadChatsFromFile",
       "loadMessagesFromFile",
     ]) {
-      jest.spyOn(c, loader).mockImplementation(() => {});
+      jest.spyOn(c, loader).mockImplementation(() => true);
     }
     jest.spyOn(c, "resolveWAVersion").mockResolvedValue([2, 2413, 1]);
     jest.spyOn(c, "resolveProxyAgents").mockResolvedValue(undefined);
@@ -195,7 +195,7 @@ describe("pairing-code request timing (#24)", () => {
     expect(lastSocket().requestPairingCode).toHaveBeenCalledTimes(1);
   });
 
-  it("(d) a new connect() attempt may request again", async () => {
+  it("(d) connect() while the code is pending keeps that socket and code (#26)", async () => {
     client = connectClient({ usePairingCode: true, phoneNumber: PHONE });
     await client.connect();
     emitQr("qr-1");
@@ -205,9 +205,8 @@ describe("pairing-code request timing (#24)", () => {
     emitQr("qr-2");
     await flush();
 
-    expect(sockets).toHaveLength(2);
+    expect(sockets).toHaveLength(1);
     expect(sockets[0].requestPairingCode).toHaveBeenCalledTimes(1);
-    expect(sockets[1].requestPairingCode).toHaveBeenCalledTimes(1);
   });
 
   it("(g) a qr from a superseded socket does not request on the new one", async () => {
@@ -216,7 +215,8 @@ describe("pairing-code request timing (#24)", () => {
     sockets[0].ev.emit("connection.update", { qr: "old-1" });
     await flush();
 
-    // e.g. a dashboard poll calling connect() while waiting for the code
+    // A superseding attempt (connect() in qr_required is a no-op since #26)
+    (client as any).updateConnectionState("disconnected");
     await client.connect();
     sockets[0].ev.emit("connection.update", { qr: "old-2" });
     await flush();
@@ -277,7 +277,7 @@ describe("pairing-code request timing (#24)", () => {
       });
       const scheduleReconnect = jest
         .spyOn(client, "scheduleReconnect")
-        .mockImplementation(() => {}) as unknown as jest.Mock<any>;
+        .mockImplementation(() => true) as unknown as jest.Mock<any>;
       const clearSession = jest
         .spyOn(client.authHandler, "clearSession")
         .mockReturnValue(true) as unknown as jest.Mock<any>;
@@ -317,7 +317,7 @@ describe("pairing-code request timing (#24)", () => {
       });
       const scheduleReconnect = jest
         .spyOn(client, "scheduleReconnect")
-        .mockImplementation(() => {});
+        .mockImplementation(() => true);
       const clearSession = jest.spyOn(client.authHandler, "clearSession");
       await client.connect();
 
@@ -331,6 +331,8 @@ describe("pairing-code request timing (#24)", () => {
     it("(k) a superseded socket's close does not drop the current attempt", async () => {
       const { scheduleReconnect, clearSession } = await waitingForCode();
       const old = lastSocket();
+      // A superseding attempt (connect() in qr_required is a no-op since #26)
+      (client as any).updateConnectionState("disconnected");
       await client.connect();
       emitQr("qr-new");
       await flush();
@@ -357,7 +359,7 @@ describe("pairing-code request timing (#24)", () => {
       client = connectClient({ phoneNumber: PHONE, autoReconnect: true });
       const scheduleReconnect = jest
         .spyOn(client, "scheduleReconnect")
-        .mockImplementation(() => {});
+        .mockImplementation(() => true);
       await client.connect();
       emitQr("qr-1");
 
