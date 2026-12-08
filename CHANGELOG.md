@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`maxReconnectAttempts: 0` now means "never reconnect".** The constructor
+  read the option with `||`, so `0` silently became `Infinity` and the client
+  retried for ever. A connection that closes now stays `disconnected`, with
+  no retry timer, and a failed `connect()` is not retried, as with
+  `autoReconnect: false`; this includes the post-pairing restart, so a client
+  that has to pair needs at least one attempt. Leaving the option out still
+  means `Infinity`, and so do a negative number, a fraction or `NaN`.
+  **Anyone passing `0` today gets no automatic reconnect after upgrading.**
+  `setRuntimeOptions({ maxReconnectAttempts: 0 })` already stopped retries,
+  but by emitting `error` "Max reconnection attempts reached" and leaving the
+  state `reconnecting` until the stuck-state watchdog; it now goes straight
+  to `disconnected` without that `error`.
+- `reconnectDelay`, `stuckStateTimeout`, `qrGracePeriod`, `qrScanTimeout` and
+  `connectionTimeout` fall back to their defaults for a negative number or
+  `NaN`, as they already did for `0`. A negative `reconnectDelay` used to be
+  kept and retried with no delay.
 - Message history now persists through compact, asynchronous, atomic checkpoints
   instead of rewriting the full store synchronously for every live message.
   A checkpoint is written once the store has been quiet for a second. A store

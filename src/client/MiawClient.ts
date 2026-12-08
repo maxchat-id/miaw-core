@@ -328,12 +328,16 @@ export class MiawClient extends EventEmitter {
       debug: options.debug || false,
       logger: logger,
       autoReconnect: options.autoReconnect !== false,
-      maxReconnectAttempts: options.maxReconnectAttempts || Infinity,
-      reconnectDelay: options.reconnectDelay || TIMEOUTS.RECONNECT_DELAY,
-      stuckStateTimeout: options.stuckStateTimeout || TIMEOUTS.STUCK_STATE,
-      qrGracePeriod: options.qrGracePeriod || TIMEOUTS.QR_GRACE_PERIOD,
-      qrScanTimeout: options.qrScanTimeout || TIMEOUTS.QR_SCAN_TIMEOUT,
-      connectionTimeout: options.connectionTimeout || TIMEOUTS.CONNECTION_TIMEOUT,
+      // `0` is a real value here ("never reconnect"), so `||` must not be used.
+      maxReconnectAttempts: MiawClient.messageLimit(options.maxReconnectAttempts, Infinity),
+      reconnectDelay: MiawClient.positiveMs(options.reconnectDelay, TIMEOUTS.RECONNECT_DELAY),
+      stuckStateTimeout: MiawClient.positiveMs(options.stuckStateTimeout, TIMEOUTS.STUCK_STATE),
+      qrGracePeriod: MiawClient.positiveMs(options.qrGracePeriod, TIMEOUTS.QR_GRACE_PERIOD),
+      qrScanTimeout: MiawClient.positiveMs(options.qrScanTimeout, TIMEOUTS.QR_SCAN_TIMEOUT),
+      connectionTimeout: MiawClient.positiveMs(
+        options.connectionTimeout,
+        TIMEOUTS.CONNECTION_TIMEOUT
+      ),
       syncFullHistory: options.syncFullHistory !== false,
       maxMessagesPerChat: MiawClient.messageLimit(
         options.maxMessagesPerChat,
@@ -368,11 +372,16 @@ export class MiawClient extends EventEmitter {
     );
   }
 
-  /** A message-store limit option: a whole number, `0` for no limit. */
+  /** A count option (store limits, reconnect attempts): a whole number >= 0. */
   private static messageLimit(value: number | undefined, fallback: number): number {
     return typeof value === "number" && Number.isInteger(value) && value >= 0
       ? value
       : fallback;
+  }
+
+  /** A timing option in ms: a positive number; `0`, negative or `NaN` mean the default. */
+  private static positiveMs(value: number | undefined, fallback: number): number {
+    return typeof value === "number" && value > 0 ? value : fallback;
   }
 
   /**
@@ -496,7 +505,7 @@ export class MiawClient extends EventEmitter {
       this.logger.error("Failed to connect:", error);
       this.emit("error", error as Error);
 
-      if (this.options.autoReconnect) {
+      if (this.willReconnectAfter(undefined)) {
         this.scheduleReconnect();
       }
     }
@@ -662,7 +671,7 @@ export class MiawClient extends EventEmitter {
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
         const shouldReconnect = this.handleDisconnect(lastDisconnect);
 
-        if (shouldReconnect && this.options.autoReconnect) {
+        if (shouldReconnect && this.willReconnectAfter(statusCode)) {
           this.scheduleReconnect(statusCode === DisconnectReason.restartRequired);
         }
       } else if (connection === "open") {
@@ -2004,6 +2013,7 @@ export class MiawClient extends EventEmitter {
    */
   private willReconnectAfter(statusCode: number | undefined): boolean {
     if (!this.options.autoReconnect) return false;
+    if (this.options.maxReconnectAttempts === 0) return false;
     if (this.loggingOut) return false;
     if (statusCode === DisconnectReason.loggedOut) return false;
     if (statusCode === DisconnectReason.connectionReplaced) return false;
