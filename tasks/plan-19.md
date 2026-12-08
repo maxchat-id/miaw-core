@@ -148,4 +148,5 @@ QA dev-mis opsional untuk item 2 (simulasi: rusak `creds.json` di salinan sesi l
 | 2026-12-07 | QA item 2 dev-mis lewat script langsung mode memory | Dengan sqlite, folder sesi rusak tertangkap store dulu (desain) |
 | 2026-12-07 | QA item 1 dev-mis lewat store langsung (DB terkunci + disk penuh simulasi) | Lewat API butuh poll/mention di nomor ter-pairing |
 | 2026-12-07 | Logging MiawClient jadi issue terpisah #22 (core + api), R3 jadi #21 | Di luar scope #19 |
+| 2026-12-08 | #27 ditutup sebagai duplikat #19; pesan `(no QR issued)` diperbaiki di sini (`589a4c0`), tanpa backport ke `fix/21` | User: #27 rilis bersama #16 |
 | 2026-12-07 | MC-642 blast radius high | User |

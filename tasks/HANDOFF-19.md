@@ -28,6 +28,11 @@ QA lokal item 2 di komentar PR #20.
 Delivery Desk MC-642: step 1–2 pass, step 3 → 5 pass (dev-mis), risk **high** diajukan → `qa_status: awaiting_stamp`.
 Warning loud `STEPS_SKIPPED` (step 4 Merge) **belum di-ack** (butuh alasan dari user, kata-katanya sendiri).
 
+Tambahan 2026-12-08 (dari sesi #21): issue #27 (batas reconnect, state tertinggal `reconnecting`/`connecting` 30 s)
+ditutup sebagai duplikat #19 (komentar 7506283444): `bd5d4d5` + `a43bc87` sudah memperbaikinya, dan #27 rilis bersama
+#16. Sisa #27, pesan pra-login `(no QR issued)` yang salah untuk QR kedaluwarsa, diperbaiki di branch ini `589a4c0`
+(+ CHANGELOG Fixed; unit 32/632, build + lint hijau). Body PR #20 belum menyebut `589a4c0` / #27.
+
 Issue turunan: #21 (`maxReconnectAttempts: 0` → `Infinity`), #22 (log MiawClient silent di miaw-api + pino
 membuang argumen error; satu issue untuk core + api).
 

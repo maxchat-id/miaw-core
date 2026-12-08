@@ -14,6 +14,7 @@
 - [x] T5 PR #20 dibuka 2026-12-07 (base `feat/16-sqlite-message-store`, stack #17 ← #18 ← #20; tidak ada CI) · QA lokal item 2 lulus (komentar PR #20) · issue R3 → #21 · Delivery Desk MC-642 (step 3 Build in_progress, link di issue #19 + PR #20)
 
 - [x] QA dev-mis 2026-12-07: item 1, 2, 3 lulus — komentar issue #19 (7475534017 + 7475956873) · issue logging #22
+- [x] 2026-12-08 #27 ditutup sebagai duplikat #19; pesan `(no QR issued)` → `589a4c0` (unit 32/632, build + lint hijau)
 
 ## Phase 3 — Setelah #18 merge
 - [ ] T6 Retarget #20 bila perlu; merge; Delivery Desk step 4 (Merge) + step 5 bila ada smoke staging
