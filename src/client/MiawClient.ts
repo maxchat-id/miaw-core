@@ -249,6 +249,9 @@ export class MiawClient extends EventEmitter {
   // Keep the current write so a zero-delay reconnect cannot read stale creds.
   private pendingCredentialsSave: Promise<void> | null = null;
   private connectionAttemptGeneration = 0;
+  // Baileys refreshes the qr every ~20 s; a new pairing code per refresh would
+  // invalidate the one the user is typing. Reset on every connect() attempt.
+  private pairingCodeRequested = false;
   private disposed = false;
   // Ids of messages sent via this client's API. Used to suppress the echo that
   // baileys replays through messages.upsert, so only phone-originated own-sends
@@ -400,6 +403,7 @@ export class MiawClient extends EventEmitter {
     }
 
     const connectionAttempt = ++this.connectionAttemptGeneration;
+    this.pairingCodeRequested = false;
     const isCurrentAttempt = () =>
       !this.disposed && connectionAttempt === this.connectionAttemptGeneration;
 
@@ -486,10 +490,6 @@ export class MiawClient extends EventEmitter {
       // Register event handlers
       this.registerSocketEvents(saveCreds);
 
-      // Pairing-code auth (alternative to QR): on a fresh session, request an
-      // 8-char code for the configured phone number and emit it.
-      this.maybeRequestPairingCode(Boolean(state.creds.registered));
-
       this.logger.info("Connection initiated");
     } catch (error) {
       if (!isCurrentAttempt()) return;
@@ -565,10 +565,12 @@ export class MiawClient extends EventEmitter {
       !this.options.usePairingCode ||
       !this.options.phoneNumber ||
       registered ||
-      !this.socket
+      !this.socket ||
+      this.pairingCodeRequested
     ) {
       return;
     }
+    this.pairingCodeRequested = true;
     this.socket
       .requestPairingCode(this.options.phoneNumber)
       .then((code) => {
@@ -578,7 +580,7 @@ export class MiawClient extends EventEmitter {
         this.emit("pairing_code", code);
       })
       .catch((err) => {
-        this.logger.error("Failed to request pairing code:", err);
+        this.logger.error({ err }, "Failed to request pairing code");
       });
   }
 
@@ -646,13 +648,22 @@ export class MiawClient extends EventEmitter {
     if (!this.socket) return;
 
     const messageIngestionGeneration = ++this.messageIngestionGeneration;
+    const socket = this.socket;
 
     // Connection updates
     this.socket.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect, qr } = update;
 
-      // Handle QR code (suppressed when authenticating via pairing code)
-      if (qr && !this.options.usePairingCode) {
+      // A qr means the WebSocket is open and the server wants a registration.
+      // In pairing-code mode it is the cue to request the code (asking any
+      // earlier makes Baileys write creds.me and log in instead: 401). A
+      // superseded socket's qr says nothing about the current one's WebSocket.
+      if (qr && this.options.usePairingCode) {
+        if (socket === this.socket) {
+          this.updateConnectionState("qr_required");
+          this.maybeRequestPairingCode(Boolean(this.authState?.creds?.registered));
+        }
+      } else if (qr) {
         this.updateConnectionState("qr_required");
         this.emit("qr", qr);
       }
@@ -660,7 +671,13 @@ export class MiawClient extends EventEmitter {
       // Handle connection state
       if (connection === "close") {
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
-        const shouldReconnect = this.handleDisconnect(lastDisconnect);
+        // A pairing code dies with the socket that issued it; only the 515
+        // after a successful pairing means it was used.
+        const pairingCodeExpired =
+          socket === this.socket &&
+          this.pairingCodeRequested &&
+          statusCode !== DisconnectReason.restartRequired;
+        const shouldReconnect = this.handleDisconnect(lastDisconnect, pairingCodeExpired);
 
         if (shouldReconnect && this.options.autoReconnect) {
           this.scheduleReconnect(statusCode === DisconnectReason.restartRequired);
@@ -2014,7 +2031,7 @@ export class MiawClient extends EventEmitter {
    * Handle disconnection
    * @returns true if should reconnect
    */
-  private handleDisconnect(lastDisconnect: any): boolean {
+  private handleDisconnect(lastDisconnect: any, pairingCodeExpired = false): boolean {
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
     const reason = DisconnectReason[statusCode] || "unknown";
 
@@ -2027,7 +2044,9 @@ export class MiawClient extends EventEmitter {
     // tore down the handshake, which WhatsApp then rejected as loggedOut,
     // wiping the freshly issued credentials.
     this.updateConnectionState(
-      this.willReconnectAfter(statusCode) ? "reconnecting" : "disconnected"
+      this.willReconnectAfter(statusCode) && !pairingCodeExpired
+        ? "reconnecting"
+        : "disconnected"
     );
     this.emit("disconnected", reason, statusCode);
 
@@ -2039,6 +2058,16 @@ export class MiawClient extends EventEmitter {
     if (this.loggingOut) {
       this.logger.info("Logout in progress, skipping auto-reconnect");
       this.loggingOut = false;  // Reset flag
+      return false;
+    }
+
+    // requestPairingCode() wrote creds.me, so a reconnect would log in with it
+    // and WhatsApp would answer loggedOut. Drop the never-paired creds and
+    // wait for connect(), which issues a new code; reissuing on our own would
+    // notify the phone with no one there to type the code.
+    if (pairingCodeExpired) {
+      this.logger.info("Pairing code expired; call connect() for a new code");
+      this.invalidateSessionData();
       return false;
     }
 
